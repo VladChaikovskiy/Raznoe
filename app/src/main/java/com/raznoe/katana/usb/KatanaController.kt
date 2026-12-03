@@ -173,6 +173,14 @@ class KatanaController(private val connection: UsbMidiConnection) {
         enqueueParam(resolveAddress(param), encode(param, value))
     }
 
+    /**
+     * Write a block of raw bytes at [address] (one DT1). Used to load a .tsl
+     * preset byte-for-byte; goes through the same paced queue as knob writes.
+     */
+    fun writeBlock(address: IntArray, data: IntArray) {
+        enqueueParam(address, data)
+    }
+
     /** Select Panel/CH1..CH4 via the documented SysEx address. */
     fun selectChannel(dataByte: Int) {
         enqueue(KatanaSysEx.buildSet(KatanaParams.CURRENT_PRESET_ADDR, dataByte), settleMs = 20)
