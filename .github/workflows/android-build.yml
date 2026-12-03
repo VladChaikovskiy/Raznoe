@@ -22,8 +22,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # GitHub's ubuntu runners ship an Android SDK already; this action only
+      # tops it up. It started failing on the runner's forced Node 24, and a
+      # failure here must not block a build that has the SDK it needs.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        continue-on-error: true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

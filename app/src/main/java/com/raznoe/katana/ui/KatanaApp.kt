@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -384,6 +386,8 @@ private fun PresetsScreen(vm: KatanaViewModel) {
     // the knobs that fix the tone are right there instead of on another tab.
     var tuning by remember { mutableStateOf("") }
     var showScope by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    ConfirmDialog(confirm) { confirm = null }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -424,7 +428,7 @@ private fun PresetsScreen(vm: KatanaViewModel) {
                 fontSize = 12.sp,
             )
         }
-        FactoryPresets.ALL.forEach { p ->
+        vm.factoryPatches.toList().forEach { p ->
             val active = vm.activePreset == p.name
             val loading = vm.presetLoading == p.name
             Panel(accent = if (active) Nux.Gate else Nux.Stroke) {
@@ -447,6 +451,13 @@ private fun PresetsScreen(vm: KatanaViewModel) {
                         vm.applyPatch(p)
                         tuning = p.name
                     }
+                    Box(Modifier.padding(start = 6.dp)) {
+                        Pill("✕", selected = false, accent = Nux.Amp) {
+                            confirm = Confirm("Убрать «${p.name}» из списка? Вернуть можно кнопкой внизу.") {
+                                vm.hideFactory(p.name)
+                            }
+                        }
+                    }
                 }
                 Pill(
                     if (tuning == p.name) "▴ Свернуть" else "▾ Подстроить",
@@ -457,6 +468,11 @@ private fun PresetsScreen(vm: KatanaViewModel) {
                 }
                 if (tuning == p.name) PresetTuner(vm, p)
             }
+        }
+
+        if (vm.hiddenFactoryCount > 0) {
+            Pill("Вернуть убранные пресеты (${vm.hiddenFactoryCount})", selected = false,
+                accent = Nux.Orange) { vm.restoreFactory() }
         }
 
         // The per-section switches are a diagnostic, not a control anybody
@@ -600,6 +616,8 @@ private fun JamScreen(vm: KatanaViewModel) {
     val picker = rememberLauncherForActivityResult(PickAudio()) { uris ->
         vm.addTracks(uris)
     }
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    ConfirmDialog(confirm) { confirm = null }
     val musicPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> vm.scanLibrary(granted) }
@@ -677,6 +695,14 @@ private fun JamScreen(vm: KatanaViewModel) {
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
+            if (vm.hiddenTrackCount > 0) {
+                item {
+                    Box(Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
+                        Pill("Вернуть убранные треки (${vm.hiddenTrackCount})", selected = false,
+                            accent = Nux.Orange) { vm.restoreHiddenTracks() }
+                    }
+                }
+            }
 
             if (shown.isEmpty()) {
                 item {
@@ -697,7 +723,11 @@ private fun JamScreen(vm: KatanaViewModel) {
                     track = t,
                     playing = jam.trackUri == t.uri,
                     onPlay = { vm.playTrack(t) },
-                    onRemove = if (t.fromLibrary) null else ({ vm.removeTrack(t) }),
+                    onRemove = {
+                        confirm = Confirm(
+                            "Убрать «${t.name}» из списка? Сам файл на телефоне останется.",
+                        ) { vm.removeTrack(t) }
+                    },
                 )
             }
         }
@@ -735,8 +765,8 @@ private fun TrackRow(
                     color = Nux.TextLo, fontSize = 13.sp, maxLines = 1,
                 )
             }
-            // Only hand-picked files can be removed; a library track would just
-            // come back on the next scan.
+            // Library tracks are hidden rather than forgotten, so a rescan
+            // does not bring them back; the file itself is never touched.
             onRemove?.let { remove ->
                 Pill("✕", selected = false, accent = Nux.Amp, onClick = remove)
             }
@@ -1078,6 +1108,12 @@ private fun fmtTime(ms: Int): String {
 private fun LibraryScreen(vm: KatanaViewModel) {
     var name by remember { mutableStateOf("") }
     var rawName by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    ConfirmDialog(confirm) { confirm = null }
+    // .tsl has no registered MIME type, so the picker accepts any file.
+    val tslPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importTsl(it) }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1113,6 +1149,12 @@ private fun LibraryScreen(vm: KatanaViewModel) {
                     rawName = ""
                 }
             }
+            Text(
+                "Или возьми пресеты из файла BOSS Tone Studio (.tsl, экспорт лайвсета для Gen 3): " +
+                    "байты из файла пишутся в комбик как есть — звук как в приложении BOSS.",
+                color = Nux.TextLo, fontSize = 11.sp,
+            )
+            Pill("Импорт .tsl", selected = false, accent = Nux.Gate) { tslPicker.launch(arrayOf("*/*")) }
             if (vm.captureStatus.isNotEmpty()) {
                 Text(vm.captureStatus, color = Nux.TextHi, fontSize = 11.sp)
             }
@@ -1129,7 +1171,9 @@ private fun LibraryScreen(vm: KatanaViewModel) {
                     }
                     Pill("Вернуть", selected = false, accent = Nux.Gate) { vm.applyRawPatch(rp) }
                     Box(Modifier.padding(start = 8.dp)) {
-                        Pill("✕", selected = false, accent = Nux.Amp) { vm.deleteRawPatch(rp.name) }
+                        Pill("✕", selected = false, accent = Nux.Amp) {
+                            confirm = Confirm("Удалить «${rp.name}»?") { vm.deleteRawPatch(rp.name) }
+                        }
                     }
                 }
             }
@@ -1153,7 +1197,9 @@ private fun LibraryScreen(vm: KatanaViewModel) {
                     Text(patch.name, color = Nux.TextHi, modifier = Modifier.weight(1f))
                     Pill("Загрузить", selected = false, accent = Nux.Orange) { vm.applyPatch(patch) }
                     Box(Modifier.padding(start = 8.dp)) {
-                        Pill("✕", selected = false, accent = Nux.Amp) { vm.deletePatch(patch.name) }
+                        Pill("✕", selected = false, accent = Nux.Amp) {
+                            confirm = Confirm("Удалить «${patch.name}»?") { vm.deletePatch(patch.name) }
+                        }
                     }
                 }
             }
@@ -1172,4 +1218,18 @@ private fun Panel(accent: Color = Nux.Stroke, content: @Composable () -> Unit) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) { content() }
+}
+
+/** A destructive action waiting for "Да" — one stray tap on stage must not delete things. */
+private data class Confirm(val text: String, val action: () -> Unit)
+
+@Composable
+private fun ConfirmDialog(c: Confirm?, onDismiss: () -> Unit) {
+    if (c == null) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = { Text(c.text) },
+        confirmButton = { TextButton(onClick = { c.action(); onDismiss() }) { Text("Да") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }

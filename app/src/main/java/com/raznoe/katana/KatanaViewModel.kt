@@ -28,6 +28,7 @@ import com.raznoe.katana.model.RawPatch
 import com.raznoe.katana.model.RawPatchStore
 import com.raznoe.katana.model.Track
 import com.raznoe.katana.model.TrackStore
+import com.raznoe.katana.model.TslImporter
 import com.raznoe.katana.model.Tracks
 import com.raznoe.katana.protocol.KatanaParam
 import com.raznoe.katana.protocol.KatanaParams
@@ -145,6 +146,11 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     private val rxAtomic = AtomicInteger(0)
     @Volatile private var countsPostScheduled = false
     val patches = mutableStateListOf<Patch>()
+    // Above init for the same reason as rawPatches: refreshPatches() fills it.
+    /** Built-in presets still shown; the user can remove and restore them. */
+    val factoryPatches = mutableStateListOf<Patch>()
+    var hiddenFactoryCount by mutableStateOf(0)
+        private set
 
     // Raw tones captured from the amp (see the capture section further down).
     // Declared HERE, above the init block, and not next to the code that uses
@@ -158,6 +164,9 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     // --- Jam player state -------------------------------------------------
     /** What the Jam tab shows: the phone's library plus hand-picked files. */
     val tracks = mutableStateListOf<Track>()
+    /** Phone-library tracks removed from the list (rebuildTrackList, called from init, sets it). */
+    var hiddenTrackCount by mutableStateOf(0)
+        private set
 
     /** Hand-picked files (persisted); library tracks are re-found on each scan. */
     private val pickedTracks = mutableListOf<Track>()
@@ -660,6 +669,23 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshPatches() {
         patches.clear()
         patches.addAll(patchStore.list())
+        val hidden = patchStore.hiddenFactory()
+        factoryPatches.clear()
+        factoryPatches.addAll(FactoryPresets.ALL.filterNot { it.name in hidden })
+        hiddenFactoryCount = FactoryPresets.ALL.count { it.name in hidden }
+    }
+
+    fun hideFactory(name: String) {
+        patchStore.hideFactory(name)
+        if (activePreset == name) activePreset = ""
+        refreshPatches()
+        presetStatus = "Убран «$name» — вернуть можно кнопкой внизу списка"
+    }
+
+    fun restoreFactory() {
+        patchStore.unhideAllFactory()
+        refreshPatches()
+        presetStatus = "Встроенные пресеты возвращены"
     }
 
     fun capturePatch(name: String) {
@@ -819,6 +845,50 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         refreshRawPatches()
     }
 
+    /**
+     * Import every preset of a BOSS Tone Studio liveset (.tsl) as an exact tone.
+     *
+     * Gen 3 files become [RawPatch]es — the file's own bytes at the amp's own
+     * addresses — so "Вернуть" plays them exactly as BOSS Tone Studio would.
+     * Files from MkI/MkII use another layout; converting those faithfully is
+     * something only BOSS Tone Studio does, so they are refused with a reason
+     * rather than approximated.
+     */
+    fun importTsl(uri: Uri) {
+        val text = runCatching {
+            app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrNull()
+        if (text == null) {
+            captureStatus = "Не удалось открыть файл"
+            return
+        }
+        val res = runCatching { TslImporter.parse(text) }.getOrElse {
+            captureStatus = "Это не похоже на .tsl: ${it.message}"
+            return
+        }
+        if (res.format == TslImporter.Format.OLDER) {
+            captureStatus = "«${res.liveset}» — файл от старой Katana (MkI/MkII). Точно перенести " +
+                "его на Gen 3 может только BOSS Tone Studio: открой файл там, запиши тон в комбик " +
+                "и нажми «Снять тон с комбика»."
+            logAction("", "Импорт .tsl: «${res.liveset}» — формат MkI/MkII, не импортирован")
+            return
+        }
+        var added = 0
+        for (p in res.patches) {
+            var name = p.name
+            var n = 2
+            while (rawPatches.any { it.name == name }) { name = "${p.name} ($n)"; n++ }
+            rawStore.save(p.copy(name = name))
+            refreshRawPatches()
+            added++
+        }
+        captureStatus = "Импортировано из «${res.liveset}»: $added — грузятся 1:1 кнопкой «Вернуть»." +
+            if (res.skippedSections.isEmpty()) "" else
+                " Пропущены разделы с неизвестным адресом: ${res.skippedSections.joinToString()}."
+        logAction("", "Импорт .tsl «${res.liveset}»: $added пресетов, пропущено разделов: " +
+            res.skippedSections.size)
+    }
+
     // --- Jam tracks -------------------------------------------------------
 
     /**
@@ -856,7 +926,10 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun rebuildTrackList() {
-        val merged = Tracks.merge(libraryTracks, pickedTracks)
+        val hidden = trackStore.hidden()
+        val visibleLibrary = libraryTracks.filterNot { it.uri in hidden }
+        hiddenTrackCount = libraryTracks.size - visibleLibrary.size
+        val merged = Tracks.merge(visibleLibrary, pickedTracks)
         tracks.clear()
         tracks.addAll(merged)
     }
@@ -899,13 +972,28 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         logAction("", "Джем: добавлено файлов — $added из ${uris.size}")
     }
 
-    /** Hand-picked tracks can be removed; library tracks come back on rescan. */
+    /**
+     * Remove a track from the Jam list. A hand-picked file is forgotten; a
+     * phone-library track is hidden so a rescan does not bring it back. The
+     * file itself is never touched.
+     */
     fun removeTrack(track: Track) {
-        if (track.fromLibrary) return
         if (jam.trackUri == track.uri) jam.stop()
-        pickedTracks.removeAll { it.uri == track.uri }
-        runCatching { trackStore.saveAll(pickedTracks.toList()) }
+        if (track.fromLibrary) {
+            trackStore.hide(track.uri)
+        } else {
+            pickedTracks.removeAll { it.uri == track.uri }
+            runCatching { trackStore.saveAll(pickedTracks.toList()) }
+        }
         rebuildTrackList()
+        libraryStatus = "Убран: ${track.name}"
+    }
+
+    /** Bring back every phone-library track that was removed from the list. */
+    fun restoreHiddenTracks() {
+        trackStore.unhideAll()
+        rebuildTrackList()
+        libraryStatus = "Скрытые треки возвращены"
     }
 
     fun playTrack(track: Track) = jam.play(track.uri, track.name)
