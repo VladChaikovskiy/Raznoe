@@ -22,9 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -307,114 +305,36 @@ private fun TogglesScreen(vm: KatanaViewModel) {
 
 private fun blockColorFor(category: String): Color = CHAIN.firstOrNull { it.key == category }?.color ?: Nux.Orange
 
-/** A destructive action waiting for "Да" in the confirm dialog. */
-private data class Confirm(val text: String, val action: () -> Unit)
-
-@Composable
-private fun ConfirmDialog(c: Confirm?, onDismiss: () -> Unit) {
-    if (c == null) return
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        text = { Text(c.text) },
-        confirmButton = { TextButton(onClick = { c.action(); onDismiss() }) { Text("Да") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
-    )
-}
-
 @Composable
 private fun PresetsScreen(vm: KatanaViewModel) {
-    var confirm by remember { mutableStateOf<Confirm?>(null) }
-    var askName by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    val tslPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.importTsl(it) }
-    }
-    ConfirmDialog(confirm) { confirm = null }
-    if (askName) {
-        AlertDialog(
-            onDismissRequest = { askName = false },
-            title = { Text("Добавить текущий тон") },
-            text = {
-                OutlinedTextField(value = newName, onValueChange = { newName = it },
-                    label = { Text("название") }, singleLine = true)
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (vm.capturePatch(newName)) { newName = ""; askName = false }
-                }) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { askName = false }) { Text("Отмена") } },
-        )
-    }
-
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         DeviceTitle()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("Пресеты", color = Nux.TextHi, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("+ Текущий", selected = false, accent = Nux.Orange) { askName = true }
-                // .tsl has no registered MIME type, so accept any file.
-                Pill("Импорт .tsl", selected = true, accent = Nux.Orange) { tslPicker.launch(arrayOf("*/*")) }
-            }
-        }
-        if (vm.presetStatus.isNotEmpty()) Text(vm.presetStatus, color = Nux.Gate, fontSize = 12.sp)
-
-        // --- My + imported ------------------------------------------------
-        Text("Мои и импортированные", color = Nux.TextHi, fontWeight = FontWeight.SemiBold)
-        if (vm.patches.isEmpty()) Text(
-            "Пока пусто. «Импорт .tsl» — пресеты из BOSS Tone Studio, «+ Текущий» — тон, что сейчас на комбике.",
+        Text("Пресеты (мои версии)", color = Nux.TextHi, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(
+            "Стартовые тоны в духе известных названий. Это мои версии, не оригинальные JNs. " +
+                "Нажми «Загрузить» — параметры уйдут на комбик.",
             color = Nux.TextLo, fontSize = 12.sp,
         )
-        vm.patches.toList().forEach { p ->
-            PresetRow(vm, p, exact = com.raznoe.katana.model.TslImporter.isExactGen3(p),
-                onCopy = null,
-                onDelete = { confirm = Confirm("Удалить «${p.name}»?") { vm.deletePatch(p.name) } })
-        }
-
-        // --- Built-in -----------------------------------------------------
-        Text("Встроенные", color = Nux.TextHi, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 6.dp))
-        vm.factoryPatches.toList().forEach { p ->
-            PresetRow(vm, p, exact = false,
-                onCopy = { vm.copyToMine(p) },
-                onDelete = { confirm = Confirm("Убрать встроенный «${p.name}» из списка?") { vm.hideFactory(p.name) } })
-        }
-        if (vm.hiddenFactoryCount > 0) {
-            Pill("Вернуть удалённые встроенные (${vm.hiddenFactoryCount})", selected = false,
-                accent = Nux.Orange) { vm.restoreFactory() }
-        }
-    }
-}
-
-@Composable
-private fun PresetRow(
-    vm: KatanaViewModel, p: Patch, exact: Boolean,
-    onCopy: (() -> Unit)?, onDelete: () -> Unit,
-) {
-    val active = vm.activePreset == p.name
-    Panel(accent = if (active) Nux.Gate else Nux.Stroke) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    (if (active) "▶ " else "") + p.name + (if (exact) "  · 1:1" else ""),
-                    color = if (active) Nux.Gate else Nux.TextHi,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (p.note.isNotEmpty()) Text(p.note, color = Nux.TextLo, fontSize = 11.sp)
-            }
-            Pill(if (active) "Активен" else "Загрузить", selected = active, accent = Nux.Orange) {
-                vm.applyPatch(p)
-            }
-            if (onCopy != null) Box(Modifier.padding(start = 6.dp)) {
-                Pill("+", selected = false, accent = Nux.Orange) { onCopy() }
-            }
-            Box(Modifier.padding(start = 6.dp)) {
-                Pill("✕", selected = false, accent = Nux.Amp) { onDelete() }
+        FactoryPresets.ALL.forEach { p ->
+            val active = vm.activePreset == p.name
+            Panel(accent = if (active) Nux.Gate else Nux.Stroke) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            (if (active) "▶ " else "") + p.name,
+                            color = if (active) Nux.Gate else Nux.TextHi,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (p.note.isNotEmpty()) Text(p.note, color = Nux.TextLo, fontSize = 11.sp)
+                    }
+                    Pill(if (active) "Активен" else "Загрузить", selected = active, accent = Nux.Orange) {
+                        vm.applyPatch(p)
+                    }
+                }
             }
         }
     }
@@ -422,11 +342,9 @@ private fun PresetRow(
 
 @Composable
 private fun JamScreen(vm: KatanaViewModel) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) vm.addTracks(uris)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.addTrack(it) }
     }
-    var confirm by remember { mutableStateOf<Confirm?>(null) }
-    ConfirmDialog(confirm) { confirm = null }
     LaunchedEffect(vm.isPlaying) {
         while (vm.isPlaying) { vm.refreshPosition(); delay(400) }
     }
@@ -438,16 +356,8 @@ private fun JamScreen(vm: KatanaViewModel) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Text("Джем", color = Nux.TextHi, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.tracks.isNotEmpty()) Pill("Очистить", selected = false, accent = Nux.Amp) {
-                    confirm = Confirm("Убрать все треки из списка? Сами файлы на телефоне останутся.") {
-                        vm.clearTracks()
-                    }
-                }
-                Pill("+ Треки", selected = true, accent = Nux.Orange) { picker.launch(arrayOf("audio/*")) }
-            }
+            Pill("+ MP3", selected = true, accent = Nux.Orange) { picker.launch(arrayOf("audio/*")) }
         }
-        if (vm.jamStatus.isNotEmpty()) Text(vm.jamStatus, color = Nux.Gate, fontSize = 12.sp)
 
         // Now playing: name, seek, transport with Play/Pause/Stop
         Panel(accent = Nux.Orange) {
@@ -503,7 +413,7 @@ private fun JamScreen(vm: KatanaViewModel) {
 
         // Track list fills the rest and scrolls internally
         if (vm.tracks.isEmpty()) {
-            Text("Пусто — жми «+ Треки» (можно выбрать сразу несколько).", color = Nux.TextLo, fontSize = 12.sp)
+            Text("Пусто — жми «+ MP3».", color = Nux.TextLo, fontSize = 12.sp)
         }
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
@@ -519,17 +429,9 @@ private fun JamScreen(vm: KatanaViewModel) {
                         modifier = Modifier.weight(1f).clickable { vm.playTrack(i) },
                         maxLines = 1, fontSize = 13.sp,
                     )
-                    Pill("↑", selected = false, accent = Nux.TextLo) { vm.moveTrack(i, -1) }
-                    Box(Modifier.padding(start = 4.dp)) {
-                        Pill("↓", selected = false, accent = Nux.TextLo) { vm.moveTrack(i, +1) }
-                    }
-                    Box(Modifier.padding(start = 4.dp)) {
-                        Pill("▶", selected = false, accent = Nux.Orange) { vm.playTrack(i) }
-                    }
-                    Box(Modifier.padding(start = 4.dp)) {
-                        Pill("✕", selected = false, accent = Nux.Amp) {
-                            confirm = Confirm("Убрать «${t.name}» из списка?") { vm.removeTrack(i) }
-                        }
+                    Pill("▶", selected = false, accent = Nux.Orange) { vm.playTrack(i) }
+                    Box(Modifier.padding(start = 8.dp)) {
+                        Pill("✕", selected = false, accent = Nux.Amp) { vm.removeTrack(i) }
                     }
                 }
             }
@@ -555,7 +457,7 @@ private fun LibraryScreen(vm: KatanaViewModel) {
             OutlinedTextField(value = name, onValueChange = { name = it },
                 label = { Text("название") }, modifier = Modifier.fillMaxWidth())
             Pill("Сохранить", selected = true, accent = Nux.Orange) {
-                if (vm.capturePatch(name)) name = ""
+                if (name.isNotBlank()) { vm.capturePatch(name); name = "" }
             }
         }
         Panel {

@@ -22,13 +22,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
-import com.raznoe.katana.model.FactoryPresets
 import com.raznoe.katana.model.Patch
 import com.raznoe.katana.model.PatchStore
 import com.raznoe.katana.model.Track
 import com.raznoe.katana.model.TrackStore
-import com.raznoe.katana.model.TslImporter
-import com.raznoe.katana.protocol.Gen3Sections
 import com.raznoe.katana.protocol.KatanaParam
 import com.raznoe.katana.protocol.KatanaParams
 import com.raznoe.katana.protocol.KatanaSysEx
@@ -86,13 +83,6 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     private val rxAtomic = AtomicInteger(0)
     @Volatile private var countsPostScheduled = false
     val patches = mutableStateListOf<Patch>()
-    /** Built-in presets still shown (the user can remove and restore them). */
-    val factoryPatches = mutableStateListOf<Patch>()
-    var hiddenFactoryCount by mutableStateOf(0)
-        private set
-    /** One-line result of the last preset action (import, add, delete). */
-    var presetStatus by mutableStateOf("")
-        private set
 
     // --- Jam player state -------------------------------------------------
     val tracks = mutableStateListOf<Track>()
@@ -452,60 +442,16 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshPatches() {
         patches.clear()
         patches.addAll(patchStore.list())
-        val hidden = patchStore.hiddenFactory()
-        factoryPatches.clear()
-        factoryPatches.addAll(FactoryPresets.ALL.filterNot { it.name in hidden })
-        hiddenFactoryCount = FactoryPresets.ALL.count { it.name in hidden }
     }
 
-    /** Save the current tone as a new preset. Returns false if the name is taken. */
-    fun capturePatch(name: String, overwrite: Boolean = false): Boolean {
-        val n = name.trim()
-        if (n.isEmpty()) return false
-        if (!overwrite && patchStore.exists(n)) {
-            presetStatus = "Пресет «$n» уже есть — выбери другое имя"
-            return false
-        }
+    fun capturePatch(name: String) {
         val snapshot = KatanaParams.ALL.associate { it.id to (paramValues[it.id] ?: it.default) }
-        patchStore.save(Patch(name = n, values = snapshot, note = "Сохранён с комбика"))
+        patchStore.save(Patch(name = name, values = snapshot))
         refreshPatches()
-        presetStatus = "Добавлен пресет «$n»"
-        return true
-    }
-
-    /** Copy a built-in preset into "Мои" (so it survives and can be renamed). */
-    fun copyToMine(patch: Patch) {
-        var n = patch.name
-        var i = 2
-        while (patchStore.exists(n)) n = "${patch.name} ($i)".also { i++ }
-        patchStore.save(patch.copy(name = n))
-        refreshPatches()
-        presetStatus = "«$n» добавлен в Мои пресеты"
     }
 
     fun applyPatch(patch: Patch) {
         val ctl = controller
-        val gen3Amp = KatanaSysEx.generation == KatanaSysEx.Gen.GEN3
-        // Exact path: a Gen 3 .tsl preset goes to the amp byte-for-byte, the
-        // same data BOSS Tone Studio writes — no re-voicing, no rounding.
-        if (TslImporter.isExactGen3(patch) && (gen3Amp || ctl == null)) {
-            val plan = Gen3Sections.writePlan(patch.raw)
-            if (ctl != null) plan.forEach { (addr, data) -> ctl.writeBlock(addr, data) }
-            patch.values.forEach { (id, v) -> paramValues[id] = v }
-            activePreset = patch.name
-            val bytes = plan.sumOf { it.second.size }
-            appendLog("— пресет '${patch.name}' записан 1:1 (${plan.size} блоков, $bytes байт) —")
-            logAction("", "Пресет загружен точно (1:1): ${patch.name}  " +
-                if (ctl == null) "(нет связи)" else "($bytes байт)")
-            presetStatus = if (ctl == null) "Нет связи с комбиком" else "«${patch.name}» загружен 1:1"
-            ctl?.readAll() // refresh selectors + UI from what the amp now holds
-            return
-        }
-        if (patch.values.isEmpty()) {
-            presetStatus = "«${patch.name}» — файл от старой Katana (MkI/MkII). Точно перенести его " +
-                "на Gen 3 может только BOSS Tone Studio: открой .tsl там и запиши в канал."
-            return
-        }
         var sent = 0
         patch.values.forEach { (id, value) ->
             val param = KatanaParams.BY_ID[id] ?: return@forEach
@@ -517,7 +463,6 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             sent++
         }
         activePreset = patch.name
-        presetStatus = if (ctl == null) "Нет связи с комбиком" else "«${patch.name}» загружен"
         appendLog("— применён пресет '${patch.name}' ($sent параметров) —")
         logAction("", "Пресет загружен: ${patch.name}  " +
             "${if (ctl == null) "(нет связи)" else "(отправлено $sent параметров)"}")
@@ -525,99 +470,25 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deletePatch(name: String) {
         patchStore.delete(name)
-        if (activePreset == name) activePreset = ""
         refreshPatches()
-        presetStatus = "Удалён «$name»"
-    }
-
-    fun hideFactory(name: String) {
-        patchStore.hideFactory(name)
-        refreshPatches()
-        presetStatus = "Убран встроенный «$name» (можно вернуть внизу списка)"
-    }
-
-    fun restoreFactory() {
-        patchStore.unhideAllFactory()
-        refreshPatches()
-        presetStatus = "Встроенные пресеты возвращены"
-    }
-
-    /** Import every preset from a BOSS .tsl liveset into "Мои пресеты". */
-    fun importTsl(uri: Uri) {
-        val text = runCatching {
-            app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-        }.getOrNull()
-        if (text == null) { presetStatus = "Не удалось открыть файл"; return }
-        val res = runCatching { TslImporter.parse(text) }.getOrElse {
-            presetStatus = "Ошибка чтения .tsl: ${it.message}"; return
-        }
-        var added = 0
-        for (p in res.patches) {
-            var n = p.name
-            var i = 2
-            while (patchStore.exists(n)) n = "${p.name} ($i)".also { i++ }
-            patchStore.save(p.copy(name = n))
-            added++
-        }
-        refreshPatches()
-        presetStatus = buildString {
-            append("Импортировано $added из «${res.liveset}». ")
-            append(
-                if (res.format == TslImporter.Format.GEN3) "Формат Gen 3 — грузятся 1:1."
-                else "Файл от старой Katana (MkI/MkII): на Gen 3 точно перенесёт только BOSS Tone Studio."
-            )
-            if (res.skippedSections.isNotEmpty())
-                append(" Неизвестные разделы пропущены: ${res.skippedSections.joinToString()}.")
-        }
-        appendLog("— импорт .tsl: $presetStatus —")
     }
 
     // --- Jam player (MP3 backing tracks) ---------------------------------
-    fun addTrack(uri: Uri) = addTracks(listOf(uri))
-
-    /** Add one or more tracks picked from the phone (duplicates are skipped). */
-    fun addTracks(uris: List<Uri>) {
-        var added = 0
-        var dup = 0
-        for (uri in uris) {
-            runCatching {
-                app.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            val name = queryDisplayName(uri) ?: uri.lastPathSegment ?: "track"
-            if (tracks.none { it.uri == uri.toString() }) {
-                tracks.add(Track(uri.toString(), name)); added++
-                logAction("", "Джем: добавлен трек «$name»")
-            } else dup++
+    fun addTrack(uri: Uri) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
         }
-        trackStore.saveAll(tracks.toList())
-        jamStatus = buildString {
-            if (added > 0) append("Добавлено треков: $added")
-            if (dup > 0) append(if (isEmpty()) "Уже в списке: $dup" else ", уже были: $dup")
+        val name = queryDisplayName(uri) ?: uri.lastPathSegment ?: "track"
+        if (tracks.none { it.uri == uri.toString() }) {
+            tracks.add(Track(uri.toString(), name))
+            trackStore.saveAll(tracks.toList())
+            jamStatus = "Добавлен: $name"
+        } else {
+            jamStatus = "Уже в списке: $name"
         }
-    }
-
-    /** Move a track one step up (-1) or down (+1) — handy for a set list. */
-    fun moveTrack(index: Int, delta: Int) {
-        val to = index + delta
-        if (index !in tracks.indices || to !in tracks.indices) return
-        val t = tracks.removeAt(index)
-        tracks.add(to, t)
-        currentTrack = when (currentTrack) {
-            index -> to
-            to -> index
-            else -> currentTrack
-        }
-        trackStore.saveAll(tracks.toList())
-    }
-
-    fun clearTracks() {
-        stopPlayback()
-        tracks.clear()
-        currentTrack = null
-        trackStore.saveAll(emptyList())
-        jamStatus = "Список треков очищен"
+        logAction("", "Джем: добавлен трек «$name»")
     }
 
     fun changeMp3Volume(v: Float) {
@@ -627,17 +498,10 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeTrack(index: Int) {
         if (index !in tracks.indices) return
-        val cur = currentTrack
-        if (cur == index) stopPlayback()
-        val name = tracks[index].name
+        if (currentTrack == index) stopPlayback()
         tracks.removeAt(index)
         trackStore.saveAll(tracks.toList())
-        currentTrack = when {
-            cur == null || cur == index -> null
-            cur > index -> cur - 1
-            else -> cur
-        }
-        jamStatus = "Удалён: $name"
+        if (currentTrack != null && currentTrack!! >= tracks.size) currentTrack = null
     }
 
     fun playTrack(index: Int) {
