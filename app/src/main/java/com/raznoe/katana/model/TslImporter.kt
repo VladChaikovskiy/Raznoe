@@ -19,7 +19,12 @@ import kotlinx.serialization.json.contentOrNull
  */
 object TslImporter {
 
-    enum class Format { GEN3, OLDER }
+    /**
+     * GEN3 — section bytes, loaded 1:1. NAMED — BOSS Tone Studio for Katana
+     * MkI/MkII ("patchList" with named parameters), converted like the ★
+     * presets. OLDER — another layout we cannot read.
+     */
+    enum class Format { GEN3, NAMED, OLDER }
 
     data class Result(
         val patches: List<RawPatch>,
@@ -27,6 +32,8 @@ object TslImporter {
         val liveset: String,
         /** Section names present in the file that we do not write (unknown address). */
         val skippedSections: Set<String>,
+        /** NAMED files: app presets (approximate, like the ★ ones). */
+        val appPatches: List<Patch> = emptyList(),
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -35,7 +42,10 @@ object TslImporter {
         val root = json.parseToJsonElement(text.trim().removePrefix("﻿")) as? JsonObject
             ?: error("это не файл .tsl")
         val device = root.str("device")
-        val liveset = root.str("name").ifBlank { "Liveset" }
+        val liveset = root.str("name").ifBlank {
+            ((root["liveSetData"] as? JsonObject)?.str("name")).orEmpty().ifBlank { "Liveset" }
+        }
+        (root["patchList"] as? JsonArray)?.let { return parseNamed(it, liveset) }
         val paramSets = ArrayList<JsonObject>()
         collectParamSets(root["data"] ?: error("в файле нет раздела data"), paramSets)
         if (paramSets.isEmpty()) error("в файле нет пресетов")
@@ -70,6 +80,24 @@ object TslImporter {
             )
         }
         return Result(patches, Format.GEN3, liveset, skipped)
+    }
+
+    private fun parseNamed(list: JsonArray, liveset: String): Result {
+        val seen = HashMap<String, Int>()
+        val out = list.mapIndexedNotNull { idx, e ->
+            val o = e as? JsonObject ?: return@mapIndexedNotNull null
+            val params = (o["params"] as? JsonObject)?.mapNotNull { (k, v) ->
+                (v as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.let { k to it }
+            }?.toMap() ?: return@mapIndexedNotNull null
+            val base = o.str("name").ifBlank { "$liveset ${idx + 1}" }
+            val n = seen.merge(base, 1) { a, b -> a + b }!!
+            FactoryPresets.fromNamedParams(
+                if (n == 1) base else "$base ($n)", params,
+                "≈ из $liveset.tsl (Katana MkI/MkII)",
+            )
+        }
+        if (out.isEmpty()) error("в файле нет пресетов")
+        return Result(emptyList(), Format.NAMED, liveset, emptySet(), out)
     }
 
     private fun collectParamSets(e: JsonElement, out: MutableList<JsonObject>) {

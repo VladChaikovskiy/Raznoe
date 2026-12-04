@@ -1232,6 +1232,22 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             captureStatus = "Это не похоже на .tsl: ${it.message}"
             return
         }
+        if (res.format == TslImporter.Format.NAMED) {
+            var added = 0
+            for (p in res.appPatches) {
+                var name = p.name
+                var n = 2
+                while (isInMine(name)) { name = "${p.name} ($n)"; n++ }
+                patchStore.save(p.copy(name = name))
+                added++
+            }
+            refreshPatches()
+            captureStatus = "Из «${res.liveset}» добавлено $added в «Мои пресеты». Это файл старой " +
+                "Katana (MkI/MkII): звук близкий, но не 1:1. Для точного — запиши пресет в комбик " +
+                "из Katana Librarian и нажми «+ Сохранить»."
+            logAction("", "Импорт .tsl MkI/MkII «${res.liveset}»: $added пресетов")
+            return
+        }
         if (res.format == TslImporter.Format.OLDER) {
             captureStatus = "«${res.liveset}» — файл от старой Katana (MkI/MkII). Точно перенести " +
                 "его на Gen 3 может только BOSS Tone Studio: открой файл там, запиши тон в комбик " +

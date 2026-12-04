@@ -70,4 +70,24 @@ class TslImportTest {
         assertEquals(TslImporter.Format.OLDER, r.format)
         assertTrue(r.patches.isEmpty())
     }
+
+    // ---- BOSS Tone Studio for Katana MkI/MkII: named parameters --------------
+
+    @Test fun namedFile_becomesAppPresetsLikeTheStarOnes() {
+        val tsl = """{"version":"1.0.0","device":"GT","liveSetData":{"name":"vse"},
+          "patchList":[{"name":"JNs ACDC","params":{"preamp_a_type":11,"preamp_a_gain":65,
+          "preamp_a_level":21,"preamp_a_bass":30,"preamp_a_middle":85,"preamp_a_treble":80,
+          "preamp_a_presence":76,"od_ds_on_off":1,"od_ds_type":1,"od_ds_drive":5,
+          "reverb_on_off":1,"reverb_type":4,"ns1_on_off":1,"ns1_threshold":52}},
+          {"name":"JNs ACDC","params":{"preamp_a_type":23}}]}"""
+        val r = TslImporter.parse(tsl)
+        assertEquals(TslImporter.Format.NAMED, r.format)
+        assertEquals("vse", r.liveset)
+        assertEquals(listOf("JNs ACDC", "JNs ACDC (2)"), r.appPatches.map { it.name })
+        val v = r.appPatches[0].values
+        assertEquals(2, v["amp_type"])   // MkII 11 -> Crunch, as in ★ ACDC
+        assertEquals(65, v["gain"]); assertEquals(21, v["volume"]); assertEquals(85, v["middle"])
+        assertEquals(1, v["boost_sw"]); assertEquals(5, v["boost_drive"])
+        assertEquals(4, r.appPatches[1].values["amp_type"]) // 23 -> Brown
+    }
 }

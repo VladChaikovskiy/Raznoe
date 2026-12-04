@@ -257,6 +257,42 @@ object FactoryPresets {
     //      bundled .kat files (BOSS demo set + JuCaNeRy "JNs" demos). These are
     //      the ORIGINAL values (gain/EQ/levels/effects), not re-creations. Amp
     //      TYPE is mapped from the MkII code to the nearest Gen 3 amp model.
+    /**
+     * BOSS Tone Studio for Katana MkI/MkII names every parameter in its .tsl
+     * ("preamp_a_gain", "od_ds_drive" …). These are the same values the ★
+     * originals were decoded from — checked against all of them — so a patch
+     * from such a file goes through exactly the same pipeline as a ★ preset.
+     */
+    private val NAMED = mapOf(
+        "gain" to "preamp_a_gain", "volume" to "preamp_a_level",
+        "bass" to "preamp_a_bass", "middle" to "preamp_a_middle",
+        "treble" to "preamp_a_treble", "presence" to "preamp_a_presence",
+        "boost_sw" to "od_ds_on_off", "boost_type" to "od_ds_type", "boost_drive" to "od_ds_drive",
+        "boost_bottom" to "od_ds_bottom", "boost_tone" to "od_ds_tone",
+        "boost_solo" to "od_ds_solo_sw", "boost_solo_lvl" to "od_ds_solo_level",
+        "boost_level" to "od_ds_effect_level", "boost_direct" to "od_ds_direct_mix",
+        "mod_sw" to "fx1_on_off", "mod_type" to "fx1_fx_type",
+        "fx_sw" to "fx2_on_off", "fx_type" to "fx2_fx_type",
+        "delay_sw" to "delay_on_off", "delay_type" to "delay_type", "delay_time" to "delay_delay_time",
+        "delay_fb" to "delay_f_back", "delay_hc" to "delay_high_cut",
+        "delay_level" to "delay_effect_level", "delay_direct" to "delay_direct_mix",
+        "reverb_sw" to "reverb_on_off", "reverb_type" to "reverb_type", "reverb_time" to "reverb_time",
+        "reverb_pre" to "reverb_pre_delay", "reverb_lc" to "reverb_low_cut", "reverb_hc" to "reverb_high_cut",
+        "reverb_level" to "reverb_effect_level", "reverb_direct" to "reverb_direct_mix",
+        "ns_sw" to "ns1_on_off", "ns_thr" to "ns1_threshold", "ns_rel" to "ns1_release",
+    )
+
+    /** MkI/MkII preamp codes seen in BOSS/JuCaNeRy patches -> our five amp types. */
+    private val NAMED_AMP = mapOf(8 to 1, 11 to 2, 23 to 4, 24 to 3)
+
+    /** A preset from a named-parameter (.tsl for Katana MkI/MkII) patch. */
+    fun fromNamedParams(name: String, params: Map<String, Int>, note: String): Patch {
+        val raw = LinkedHashMap<String, Int>()
+        params["preamp_a_type"]?.let { raw["amp_type"] = NAMED_AMP[it] ?: 1 }
+        for ((id, key) in NAMED) params[key]?.let { raw[id] = it }
+        return finish(name, note, raw, imported = true)
+    }
+
     private fun orig(name: String, values: Map<String, Int>): Patch =
         finish(name, "Оригинал (демо BOSS / JuCaNeRy)", values, imported = true)
 
