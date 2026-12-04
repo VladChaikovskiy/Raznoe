@@ -149,4 +149,20 @@ class AddressMapTest {
             assertEquals("расширенное $v", true, KatanaParams.isPreampSpaceValue(v))
         }
     }
+
+    // ---- preset CCs: a shared CC must not switch off the block in use -------
+
+    @Test fun boostOnModOff_keepsCc16On() {
+        val ccs = com.raznoe.katana.protocol.KatanaParams.presetToggleCcs(
+            mapOf("boost_sw" to 1, "mod_sw" to 0, "delay_sw" to 1, "fx_sw" to 0, "reverb_sw" to 0),
+            gen3 = false,
+        )
+        org.junit.Assert.assertEquals(listOf(16 to 127, 17 to 127, 18 to 0), ccs.sortedBy { it.first })
+    }
+
+    @Test fun gen3_sendsNoBlockCcs() {
+        org.junit.Assert.assertTrue(
+            com.raznoe.katana.protocol.KatanaParams.presetToggleCcs(mapOf("boost_sw" to 1), gen3 = true).isEmpty(),
+        )
+    }
 }

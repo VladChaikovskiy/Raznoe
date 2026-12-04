@@ -221,6 +221,8 @@ class KatanaController(private val connection: UsbMidiConnection) {
      */
     private fun sendToggleCc(param: KatanaParam, value: Int) {
         if (param.kind != ParamKind.TOGGLE) return
+        // Gen 3 switches each block by its own SysEx byte; see presetToggleCcs.
+        if (KatanaSysEx.generation == KatanaSysEx.Gen.GEN3) return
         val cc = KatanaParams.TOGGLE_CC[param.id] ?: return
         val ccValue = if (value != 0) 127 else 0
         enqueueRaw(
@@ -261,10 +263,10 @@ class KatanaController(private val connection: UsbMidiConnection) {
         // matching range of that DSP knob is the active one. Without this a
         // preset could set every effect parameter and still fail to switch the
         // block on.
-        val ccs = entries.mapNotNull { (param, value) ->
-            if (param.kind != ParamKind.TOGGLE) return@mapNotNull null
-            KatanaParams.TOGGLE_CC[param.id]?.let { cc -> cc to if (value != 0) 127 else 0 }
-        }.distinct()
+        val ccs = KatanaParams.presetToggleCcs(
+            entries.associate { (p, v) -> p.id to v },
+            gen3 = KatanaSysEx.generation == KatanaSysEx.Gen.GEN3,
+        )
         if (sender.isShutdown) { onDone?.invoke(0, frames.size); return }
         runCatching {
             sender.submit {

@@ -357,6 +357,30 @@ object KatanaParams {
         "reverb_sw" to CC_REVERB,
     )
 
+    /**
+     * The block CCs to send after a whole preset, one per CC.
+     *
+     * Two switches share each CC (Booster+Mod on 16, Delay+FX on 17), and the
+     * CC toggles "whatever is effective". Sending one CC per switch meant the
+     * second always won: a preset with Booster on and Mod off sent 16=127 then
+     * 16=0, so the Booster the tone depends on switched off at the very end —
+     * the preset sounded right for a moment, then lost its drive or delay.
+     * Now a shared CC is on if either of its switches is on.
+     *
+     * Gen 3 gets none: it has a separate on/off byte per block (the SW
+     * section, written by SysEx with the rest of the preset), which is what
+     * BOSS Tone Studio uses, and a late CC could only undo it.
+     */
+    fun presetToggleCcs(values: Map<String, Int>, gen3: Boolean): List<Pair<Int, Int>> {
+        if (gen3) return emptyList()
+        val byCc = LinkedHashMap<Int, Boolean>()
+        for ((id, cc) in TOGGLE_CC) {
+            val v = values[id] ?: continue
+            byCc[cc] = (byCc[cc] ?: false) || v != 0
+        }
+        return byCc.map { (cc, on) -> cc to if (on) 127 else 0 }
+    }
+
     // ---- Live-patch read spans (RQ1 these to snapshot current tone) ------
     data class ReadRange(val address: IntArray, val size: Int)
 
