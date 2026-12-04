@@ -138,4 +138,23 @@ class RawPatchTest {
         }
         assertEquals(128 * 128, covered.size)
     }
+
+    // ---- per-preset volume: exactly one byte changes ------------------------
+
+    @Test fun withByte_changesOnlyThatByte() {
+        val blocks = mapOf("20 00 06 00" to listOf(1, 50, 60, 70), "20 00 08 00" to listOf(9, 9))
+        val addr = intArrayOf(0x20, 0x00, 0x06, 0x02)
+        assertEquals(60, RawPatch.byteAt(blocks, addr))
+        val out = RawPatch.withByte(blocks, addr, 85)
+        assertEquals(listOf(1, 50, 85, 70), out["20 00 06 00"])
+        assertEquals(listOf(9, 9), out["20 00 08 00"])
+        assertEquals(85, RawPatch.byteAt(out, addr))
+    }
+
+    @Test fun withByte_missingAddressLeavesToneAlone() {
+        val blocks = mapOf("20 00 08 00" to listOf(9, 9))
+        val addr = intArrayOf(0x20, 0x00, 0x06, 0x02)
+        assertEquals(null, RawPatch.byteAt(blocks, addr))
+        assertEquals(blocks, RawPatch.withByte(blocks, addr, 85))
+    }
 }

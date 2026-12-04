@@ -18,14 +18,27 @@ class PatchStore(context: Context) {
             ?: emptyList()
 
     fun save(patch: Patch) {
-        val safe = patch.name.replace(Regex("[^A-Za-z0-9 _-]"), "_").ifBlank { "patch" }
-        File(dir, "$safe.json").writeText(json.encodeToString(Patch.serializer(), patch))
+        delete(patch.name)
+        runCatching {
+            File(dir, "${fileName(patch.name)}.json").writeText(json.encodeToString(Patch.serializer(), patch))
+        }
     }
 
+    /**
+     * Delete by the name stored inside the file, not by file name: older
+     * versions turned every Cyrillic letter into "_", so «Чистый» and «Соло»
+     * shared one file and could not be told apart by name alone.
+     */
     fun delete(name: String) {
-        val safe = name.replace(Regex("[^A-Za-z0-9 _-]"), "_")
-        File(dir, "$safe.json").delete()
+        dir.listFiles { f -> f.extension == "json" }?.forEach { f ->
+            val n = runCatching { json.decodeFromString<Patch>(f.readText()).name }.getOrNull()
+            if (n == name) runCatching { f.delete() }
+        }
     }
+
+    /** Keep letters of any alphabet; drop only what a file name cannot hold. */
+    private fun fileName(name: String): String =
+        name.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim().ifBlank { "patch" }
 
     // Built-in presets the user removed from the list (restorable).
     fun hiddenFactory(): Set<String> =

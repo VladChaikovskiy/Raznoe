@@ -88,6 +88,29 @@ data class RawPatch(
             return out
         }
 
+        /** The byte stored for [addr] (4-byte address), or null if the tone has none. */
+        fun byteAt(blocks: Map<String, List<Int>>, addr: IntArray): Int? {
+            val want = flat(addr[0], addr[1], addr[2], addr[3])
+            for ((key, data) in blocks) {
+                val a = key.trim().split(Regex("\\s+")).mapNotNull { it.toIntOrNull(16) }
+                if (a.size != 4) continue
+                val off = want - flat(a[0], a[1], a[2], a[3])
+                if (off in data.indices) return data[off]
+            }
+            return null
+        }
+
+        /** [blocks] with the byte at [addr] set to [value]; unchanged if it has none. */
+        fun withByte(blocks: Map<String, List<Int>>, addr: IntArray, value: Int): Map<String, List<Int>> {
+            val want = flat(addr[0], addr[1], addr[2], addr[3])
+            return blocks.mapValues { (key, data) ->
+                val a = key.trim().split(Regex("\\s+")).mapNotNull { it.toIntOrNull(16) }
+                if (a.size != 4) return@mapValues data
+                val off = want - flat(a[0], a[1], a[2], a[3])
+                if (off in data.indices) data.toMutableList().also { it[off] = value and 0x7F } else data
+            }
+        }
+
         fun writeOrder(blocks: Map<String, List<Int>>): List<Pair<String, List<Int>>> =
             blocks.entries
                 .filter { it.value.isNotEmpty() }

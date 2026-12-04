@@ -1020,6 +1020,75 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         ctl.readAll() // show the tone the amp now holds
     }
 
+    // --- Per-preset volume --------------------------------------------------
+    // Tones differ in loudness mostly through their gain and effects, so one
+    // number cannot level them; what levels them is setting each one's volume
+    // by ear against the others. This changes only that one byte — the rest
+    // of an exact tone stays exactly as it was.
+    private val volumeAddr: IntArray? get() = KatanaParams.VOLUME.addrGen3
+
+    /** Volume (0–100) stored in an exact tone, or null if it does not carry one. */
+    fun rawVolume(p: RawPatch): Int? = volumeAddr?.let { RawPatch.byteAt(p.blocks, it) }
+
+    fun setRawVolume(name: String, v: Int) {
+        val addr = volumeAddr ?: return
+        val p = rawPatches.firstOrNull { it.name == name } ?: return
+        val value = v.coerceIn(0, 100)
+        rawStore.save(p.copy(blocks = RawPatch.withByte(p.blocks, addr, value)))
+        refreshRawPatches()
+        // Hear it at once if this is the tone that is playing.
+        if (activePreset == name) setParam(KatanaParams.VOLUME, value)
+    }
+
+    /** Play a volume on the amp without saving it (slider being dragged). */
+    fun previewVolume(name: String, v: Int) {
+        if (activePreset == name) setParam(KatanaParams.VOLUME, v.coerceIn(0, 100))
+    }
+
+    fun patchVolume(p: Patch): Int = p.values["volume"] ?: KatanaParams.neutral(KatanaParams.VOLUME)
+
+    fun setPatchVolume(name: String, v: Int) {
+        val p = patches.firstOrNull { it.name == name } ?: return
+        val value = v.coerceIn(0, 100)
+        patchStore.save(p.copy(values = p.values + ("volume" to value)))
+        refreshPatches()
+        if (activePreset == name) setParam(KatanaParams.VOLUME, value)
+    }
+
+    /** Rename a saved exact tone. Returns false (and says why) if it cannot. */
+    fun renameRawPatch(old: String, newName: String): Boolean {
+        val n = newName.trim()
+        if (n.isEmpty() || n == old) return n == old
+        if (rawPatches.any { it.name == n } || patches.any { it.name == n }) {
+            captureStatus = "Имя «$n» уже занято"
+            return false
+        }
+        val p = rawPatches.firstOrNull { it.name == old } ?: return false
+        rawStore.save(p.copy(name = n))
+        rawStore.delete(old)
+        if (activePreset == old) activePreset = n
+        refreshRawPatches()
+        captureStatus = "Переименован: «$n»"
+        return true
+    }
+
+    /** Rename a preset from "Мои пресеты" (parameter snapshot kind). */
+    fun renamePatch(old: String, newName: String): Boolean {
+        val n = newName.trim()
+        if (n.isEmpty() || n == old) return n == old
+        if (rawPatches.any { it.name == n } || patches.any { it.name == n }) {
+            captureStatus = "Имя «$n» уже занято"
+            return false
+        }
+        val p = patches.firstOrNull { it.name == old } ?: return false
+        patchStore.delete(old)
+        patchStore.save(p.copy(name = n))
+        if (activePreset == old) activePreset = n
+        refreshPatches()
+        captureStatus = "Переименован: «$n»"
+        return true
+    }
+
     fun deleteRawPatch(name: String) {
         rawStore.delete(name)
         refreshRawPatches()
