@@ -1412,6 +1412,46 @@ private fun HomeScreen(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Uni
                 "подгони их на слух к одному уровню — каждый запомнит свою громкость.",
             color = Nux.TextLo, fontSize = 11.sp,
         )
+
+        AddFromApp(vm)
+    }
+}
+
+/** Bottom of the home page: put presets from the "Пресеты" tab into "Мои пресеты". */
+@Composable
+private fun AddFromApp(vm: KatanaViewModel) {
+    var open by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Nux.Panel)
+            .border(1.dp, Nux.Stroke, RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Добавить пресеты приложения", color = Nux.TextHi, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f))
+            Text(if (open) "▴" else "▾", color = Nux.Orange, fontSize = 16.sp)
+        }
+        if (open) {
+            Text(
+                "«+» — добавить в «Мои пресеты», «−» — убрать оттуда. В «Пресетах» они остаются.",
+                color = Nux.TextLo, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp),
+            )
+            vm.factoryPatches.toList().forEach { p ->
+                val added = vm.isInMine(p.name)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(p.name, color = if (added) Nux.Gate else Nux.TextHi, fontSize = 14.sp,
+                        maxLines = 1, modifier = Modifier.weight(1f))
+                    if (added) SmallIcon("−", Nux.Amp) { vm.removeFromMine(p.name) }
+                    else SmallIcon("+", Nux.Gate) { vm.addFactoryToMine(p) }
+                }
+            }
+            Box(Modifier.height(8.dp))
+        }
     }
 }
 

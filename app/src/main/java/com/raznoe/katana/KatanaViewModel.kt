@@ -839,6 +839,25 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         hiddenFactoryCount = FactoryPresets.ALL.count { it.name in hidden }
     }
 
+    /** True if a preset with this name is already in "Мои пресеты". */
+    fun isInMine(name: String): Boolean = patches.any { it.name == name } || rawPatches.any { it.name == name }
+
+    /** Put a built-in preset into "Мои пресеты" on the home page. */
+    fun addFactoryToMine(p: Patch) {
+        if (isInMine(p.name)) return
+        patchStore.save(p)
+        refreshPatches()
+        captureStatus = "Добавлен «${p.name}»"
+    }
+
+    /** Take it back off the home page (the built-in original stays). */
+    fun removeFromMine(name: String) {
+        patchStore.delete(name)
+        if (activePreset == name) activePreset = ""
+        refreshPatches()
+        captureStatus = "Убран «$name» из моих пресетов"
+    }
+
     fun hideFactory(name: String) {
         patchStore.hideFactory(name)
         if (activePreset == name) activePreset = ""
