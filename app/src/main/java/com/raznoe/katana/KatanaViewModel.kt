@@ -7,6 +7,11 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import com.raznoe.katana.usb.MidiLink
+import com.raznoe.katana.ble.BleMidiScanner
+import com.raznoe.katana.ble.BleMidiLink
+import android.media.midi.MidiManager
+import android.bluetooth.BluetoothDevice
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -84,7 +89,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     private val rawStore = RawPatchStore(app)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var connection: UsbMidiConnection? = null
+    private var connection: MidiLink? = null
     private var controller: KatanaController? = null
 
     /** Backing-track player. Application-scoped so playback outlives the UI. */
@@ -133,6 +138,13 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     val devices = mutableStateListOf<DeviceInfo>()
+    /** BT-DUAL / BLE-MIDI devices found by the last Bluetooth search. */
+    val bleDevices = mutableStateListOf<BleMidiScanner.Found>()
+    var bleScanning by mutableStateOf(false)
+        private set
+    /** "USB" or "Bluetooth" while connected: which pipe carries the control. */
+    var linkKind by mutableStateOf("")
+        private set
     val paramValues = mutableStateMapOf<String, Int>()
     // Diagnostic logs: plain, capped, thread-safe — NOT Compose state. Nothing
     // in the UI reads them, so per-packet snapshot writes were pure main-thread
@@ -315,11 +327,33 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             status = "Этот телефон не даёт приложению доступ к USB — подключиться нельзя."
             return
         }
+        // Control already runs over Bluetooth: the cable is the sound card
+        // (amp switched on with [MOD]) and must not knock that link down.
+        if (connected && linkKind == "Bluetooth") {
+            appendLog("— USB-кабель подключён: по нему идёт звук, управление остаётся по Bluetooth —")
+            return
+        }
         teardown()
         autoReconnect = true
         lastDevice = device
         val conn = UsbMidiConnection(usb, device)
-        val ctl = KatanaController(conn)
+        val ctl = newController(conn) { scheduleReconnect() }
+        val error = conn.open(onSysEx = { sysex -> ctl.handleInbound(sysex) })
+        if (error != null) {
+            status = "Не удалось подключиться: $error Если комбик включён с [MOD] (музыка по " +
+                "USB), управление — через «Bluetooth (BT-DUAL)»."
+            connected = false
+            scheduleReconnect()
+            return
+        }
+        appendLog("USB: ${conn.diagnostics}")
+        onLinkUp(conn, ctl, "USB", device.productName ?: "BOSS Katana")
+        appendLog("— подключено (PID %04X) —".format(device.productId))
+    }
+
+    /** A controller wired to the shared callbacks; [onLost] runs if the link dies. */
+    private fun newController(link: MidiLink, onLost: () -> Unit): KatanaController {
+        val ctl = KatanaController(link)
         ctl.onTraffic = { dir, sysex ->
             bumpCount(dir == "RX")
             appendLog("$dir  ${KatanaSysEx.toHex(sysex)}")
@@ -342,47 +376,124 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
                 appendLog("IDENTITY  $hex")
             }
         }
-
-        conn.onDisconnect = {
-            // Reader thread died (USB glitch/unplug). Tear the connection down
-            // FULLY off the main thread, so we don't leave a half-dead pipe
-            // (sender alive, reader dead, interface still claimed) that would
-            // make the app look "stuck" and block a future reconnect.
+        link.onDisconnect = {
+            // Tear the link down FULLY off the main thread, so a half-dead pipe
+            // never blocks a reconnect.
             onMain {
-                if (connection === conn) {
+                if (connection === link) {
                     val dead = controller
                     controller = null; connection = null
                     connected = false
-                    status = "Комбик отключён (проверь кабель)"
+                    linkKind = ""
+                    if (capturing) finishCapture()
+                    status = "Комбик отключён (проверь кабель / Bluetooth)"
                     appendLog("— соединение потеряно —")
-                    Thread { runCatching { dead?.shutdown() }; runCatching { conn.close() } }
+                    Thread { runCatching { dead?.shutdown() }; runCatching { link.close() } }
                         .apply { isDaemon = true }.start()
-                    scheduleReconnect()
+                    onLost()
                 }
             }
         }
-        val error = conn.open(onSysEx = { sysex -> ctl.handleInbound(sysex) })
-        if (error != null) {
-            status = "Не удалось подключиться: $error"
-            connected = false
-            scheduleReconnect()
-            return
-        }
-        connection = conn
+        return ctl
+    }
+
+    private fun onLinkUp(link: MidiLink, ctl: KatanaController, kind: String, label: String) {
+        connection = link
         controller = ctl
         connected = true
-        connectedLabel = device.productName ?: "BOSS Katana"
+        linkKind = kind
+        connectedLabel = "$label · $kind"
         status = "Подключено: $connectedLabel"
         txAtomic.set(0); rxAtomic.set(0); txCount = 0; rxCount = 0
         noResponse = false; gotData = false
-        appendLog("— подключено (PID %04X) —".format(device.productId))
-        appendLog("USB: ${conn.diagnostics}")
         appendLog("— рукопожатие + автоопределение диалекта —")
         ctl.begin()
-        // After the handshake, if we still have no real data the amp is either
-        // not in USB-MIDI mode or needs a physical knob nudge.
         mainHandler.removeCallbacks(noResponseRunnable)
         mainHandler.postDelayed(noResponseRunnable, NO_RESPONSE_MS)
+    }
+
+    // --- Bluetooth (BT-DUAL) control -------------------------------------
+    // With the amp switched on holding [MOD], its USB port is a sound card
+    // for the phone, so the cable carries the music, and presets/channels go
+    // over Bluetooth instead.
+    private val bleScanner: BleMidiScanner? = runCatching { BleMidiScanner(app) }.getOrNull()
+    private val midiManager: MidiManager? =
+        runCatching { app.getSystemService(Context.MIDI_SERVICE) as? MidiManager }.getOrNull()
+    private var lastBle: BluetoothDevice? = null
+    private var bleRetries = 0
+    private val bleStopRunnable = Runnable { stopBleScan() }
+    private val bleRetryRunnable = Runnable { lastBle?.let { connectBluetooth(it, retry = true) } }
+
+    fun startBleScan() {
+        val sc = bleScanner
+        if (sc == null || !sc.available || midiManager == null) {
+            status = "На этом телефоне нет Bluetooth-MIDI"
+            return
+        }
+        if (!sc.enabled) { status = "Включи Bluetooth на телефоне"; return }
+        bleDevices.clear()
+        val err = sc.start { f ->
+            onMain {
+                if (bleDevices.none { it.device.address == f.device.address }) bleDevices.add(f)
+            }
+        }
+        if (err != null) { status = "Поиск Bluetooth: $err"; return }
+        bleScanning = true
+        status = "Ищу BT-DUAL… (закрой BOSS Tone Studio)"
+        mainHandler.removeCallbacks(bleStopRunnable)
+        mainHandler.postDelayed(bleStopRunnable, BLE_SCAN_MS)
+    }
+
+    fun stopBleScan() {
+        mainHandler.removeCallbacks(bleStopRunnable)
+        bleScanner?.stop()
+        bleScanning = false
+        if (!connected) status = if (bleDevices.isEmpty())
+            "BT-DUAL не найден. Он вставлен и горит? BOSS Tone Studio закрыт?" else "Выбери устройство"
+    }
+
+    fun connectBluetooth(device: BluetoothDevice, retry: Boolean = false) {
+        val mm = midiManager ?: run { status = "На этом телефоне нет MIDI-сервиса"; return }
+        stopBleScan()
+        if (!retry) bleRetries = 0
+        // Bluetooth takes over control; stop the USB side from fighting it.
+        autoReconnect = false
+        mainHandler.removeCallbacks(reconnectRunnable)
+        teardown()
+        lastBle = device
+        status = "Подключаюсь по Bluetooth…"
+        val opened = runCatching {
+            mm.openBluetoothDevice(device, { midi ->
+                if (midi == null) {
+                    status = "BT-DUAL не ответил по MIDI. Закрой BOSS Tone Studio и попробуй ещё раз."
+                    scheduleBleRetry()
+                    return@openBluetoothDevice
+                }
+                val (link, err) = BleMidiLink.from(mm, midi, mainHandler)
+                if (link == null) {
+                    status = "Не удалось подключиться: $err"
+                    return@openBluetoothDevice
+                }
+                val ctl = newController(link) { scheduleBleRetry() }
+                link.start { sysex -> ctl.handleInbound(sysex) }
+                bleRetries = 0
+                val name = runCatching { device.name }.getOrNull() ?: "BT-DUAL"
+                onLinkUp(link, ctl, "Bluetooth", name)
+                appendLog("— подключено по Bluetooth: $name —")
+            }, mainHandler)
+        }
+        if (opened.isFailure) {
+            status = "Нет разрешения на Bluetooth — разреши «Устройства поблизости»"
+        }
+    }
+
+    private fun scheduleBleRetry() {
+        if (lastBle == null || bleRetries >= MAX_RECONNECT_ATTEMPTS) return
+        bleRetries++
+        val delay = RECONNECT_STEP_MS * bleRetries
+        status = "Bluetooth: переподключение через ${delay / 1000} с (попытка $bleRetries)…"
+        mainHandler.removeCallbacks(bleRetryRunnable)
+        mainHandler.postDelayed(bleRetryRunnable, delay)
     }
 
     private fun scheduleReconnect() {
@@ -424,6 +535,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         autoReconnect = false
         reconnectAttempts = 0
         mainHandler.removeCallbacks(reconnectRunnable)
+        lastBle = null
+        mainHandler.removeCallbacks(bleRetryRunnable)
         val was = connected
         teardown()
         if (was) appendLog("— отключено —")
@@ -439,6 +552,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         connection = null
         connected = false
         connectedLabel = ""
+        linkKind = ""
     }
 
     // --- Action log (what the user pressed, address used, sent or not) ----
@@ -1098,6 +1212,9 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(reconnectRunnable)
         mainHandler.removeCallbacks(noResponseRunnable)
         mainHandler.removeCallbacks(captureRunnable)
+        mainHandler.removeCallbacks(bleStopRunnable)
+        mainHandler.removeCallbacks(bleRetryRunnable)
+        runCatching { bleScanner?.stop() }
         autoReconnect = false
         teardown()
         super.onCleared()
@@ -1110,6 +1227,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val NO_RESPONSE_MS = 6_000L
         private const val RECONNECT_STEP_MS = 1_500L
         private const val MAX_RECONNECT_ATTEMPTS = 5
+        private const val BLE_SCAN_MS = 10_000L
 
         // Full-patch capture: 1024 requests of 16 bytes, 25 ms apart (≈26 s),
         // then done once the amp has been silent for CAPTURE_QUIET_MS.

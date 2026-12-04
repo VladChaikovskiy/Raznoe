@@ -20,7 +20,7 @@ import android.util.Log
 class UsbMidiConnection(
     private val manager: UsbManager,
     val device: UsbDevice,
-) {
+) : MidiLink {
     private var connection: UsbDeviceConnection? = null
     private var iface: UsbInterface? = null
     private var endpointOut: UsbEndpoint? = null
@@ -31,7 +31,7 @@ class UsbMidiConnection(
     private lateinit var reassembler: UsbMidiPacketizer.SysExReassembler
 
     /** Invoked (on the reader thread) if the connection drops unexpectedly. */
-    var onDisconnect: (() -> Unit)? = null
+    override var onDisconnect: (() -> Unit)? = null
 
     /** Human-readable description of what was found/claimed, for the on-screen log. */
     var diagnostics: String = ""
@@ -96,7 +96,7 @@ class UsbMidiConnection(
     }
 
     /** Send an already USB-MIDI-packetized buffer. */
-    fun sendPackets(packets: ByteArray): Boolean {
+    override fun sendPackets(packets: ByteArray): Boolean {
         val conn = connection ?: return false
         val ep = endpointOut ?: return false
         val max = ep.maxPacketSize.coerceAtLeast(4)
@@ -121,7 +121,7 @@ class UsbMidiConnection(
         }
     }
 
-    fun close() {
+    override fun close() {
         running = false
         readerThread?.interrupt()
         readerThread = null

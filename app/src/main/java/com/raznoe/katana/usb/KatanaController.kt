@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * (writes settle ~4 ms, reads ~30 ms) so we neither flood the amp nor block the
  * UI thread on USB I/O — both are documented requirements of the protocol.
  */
-class KatanaController(private val connection: UsbMidiConnection) {
+class KatanaController(private val connection: MidiLink) {
 
     var onTraffic: ((dir: String, sysex: ByteArray) -> Unit)? = null
     var onIncoming: ((KatanaSysEx.Incoming) -> Unit)? = null

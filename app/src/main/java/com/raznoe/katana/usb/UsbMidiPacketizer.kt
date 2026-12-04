@@ -111,4 +111,56 @@ object UsbMidiPacketizer {
 
         fun reset() = current.clear()
     }
+
+    /**
+     * USB-MIDI packets back to the plain MIDI byte stream (for Bluetooth,
+     * which carries raw MIDI). Each 4-byte packet holds 1–3 MIDI bytes; how
+     * many is given by its Code Index Number.
+     */
+    fun unpack(packets: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream(packets.size)
+        var i = 0
+        while (i + 4 <= packets.size) {
+            val n = when (packets[i].toInt() and 0x0F) {
+                0x5, 0xF -> 1
+                0x2, 0x6, 0xC, 0xD -> 2
+                0x0, 0x1 -> 0
+                else -> 3 // 0x3, 0x4, 0x7, 0x8–0xB, 0xE
+            }
+            for (k in 0 until n) out.write(packets[i + 1 + k].toInt() and 0xFF)
+            i += 4
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Collects complete SysEx frames (F0 … F7) out of a plain MIDI byte
+     * stream, which Bluetooth delivers in arbitrary pieces. Real-time bytes
+     * (F8–FF) may legally appear in the middle of a SysEx and are skipped;
+     * any other status byte aborts an unfinished frame.
+     */
+    class RawSysExAssembler(private val onSysEx: (ByteArray) -> Unit) {
+        private val current = java.io.ByteArrayOutputStream(256)
+        private var inSysEx = false
+
+        fun push(data: ByteArray, offset: Int = 0, count: Int = data.size) {
+            for (idx in offset until offset + count) {
+                val b = data[idx].toInt() and 0xFF
+                when {
+                    b >= 0xF8 -> Unit
+                    b == 0xF0 -> { current.reset(); current.write(b); inSysEx = true }
+                    b == 0xF7 -> if (inSysEx) {
+                        current.write(b)
+                        onSysEx(current.toByteArray())
+                        current.reset(); inSysEx = false
+                    }
+                    b >= 0x80 -> { current.reset(); inSysEx = false }
+                    inSysEx -> {
+                        current.write(b)
+                        if (current.size() > 8192) { current.reset(); inSysEx = false }
+                    }
+                }
+            }
+        }
+    }
 }

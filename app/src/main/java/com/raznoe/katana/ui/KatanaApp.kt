@@ -303,6 +303,11 @@ private fun CrashBanner(vm: KatanaViewModel) {
 
 @Composable
 private fun ConnectionStrip(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Unit) {
+    val blePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        if (result.values.all { it }) vm.startBleScan()
+    }
     Panel {
         if (vm.connected) {
             Text("● ${vm.connectedLabel}", color = Nux.Orange, fontWeight = FontWeight.SemiBold)
@@ -317,8 +322,13 @@ private fun ConnectionStrip(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -
             )
             if (vm.noResponse && !vm.gotData) {
                 Text(
-                    "⚠ Нет данных. 1) Включи комбик, УДЕРЖИВАЯ [BOOSTER] (режим USB-MIDI). " +
-                        "2) Покрути любую ручку на комбике — приложение выучит заголовок Gen 3.",
+                    if (vm.linkKind == "Bluetooth") {
+                        "⚠ Нет данных по Bluetooth. Закрой BOSS Tone Studio и Katana Librarian, " +
+                            "переподключись. Покрути ручку на комбике — приложение выучит заголовок."
+                    } else {
+                        "⚠ Нет данных. 1) Включи комбик, УДЕРЖИВАЯ [BOOSTER] (режим USB-MIDI). " +
+                            "2) Покрути любую ручку на комбике — приложение выучит заголовок Gen 3."
+                    },
                     color = Nux.Amp, fontSize = 12.sp,
                 )
             }
@@ -337,6 +347,31 @@ private fun ConnectionStrip(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(d.label, color = Nux.TextHi, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Pill("Подключить", selected = true, accent = Nux.Orange) { onConnectRequest(d.device) }
+                }
+            }
+
+            // Music over the cable, control over Bluetooth.
+            Text("Музыка по шнуру + пресеты по Bluetooth", color = Nux.TextHi,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+            Text(
+                "1) Включи комбик, удерживая [MOD] — USB-шнур станет звуковой картой для музыки. " +
+                    "2) BT-DUAL вставлен, BOSS Tone Studio и Katana Librarian закрыты. " +
+                    "3) Нажми «Найти BT-DUAL» и выбери его. На «Джеме» выход — USB.",
+                color = Nux.TextLo, fontSize = 12.sp,
+            )
+            Pill(
+                if (vm.bleScanning) "Ищу… (стоп)" else "Найти BT-DUAL",
+                selected = vm.bleScanning, accent = Nux.Gate,
+            ) {
+                if (vm.bleScanning) vm.stopBleScan()
+                else blePermission.launch(blePermissions())
+            }
+            vm.bleDevices.forEach { f ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.name + if (f.midiService) "  · MIDI" else "", color = Nux.TextHi,
+                        fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Pill("Подключить", selected = true, accent = Nux.Gate) { vm.connectBluetooth(f.device) }
                 }
             }
         }
@@ -1232,3 +1267,14 @@ private fun ConfirmDialog(c: Confirm?, onDismiss: () -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )
 }
+
+/** Runtime permissions the Bluetooth search needs on this Android version. */
+private fun blePermissions(): Array<String> =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        arrayOf(
+            android.Manifest.permission.BLUETOOTH_SCAN,
+            android.Manifest.permission.BLUETOOTH_CONNECT,
+        )
+    } else {
+        arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+    }
