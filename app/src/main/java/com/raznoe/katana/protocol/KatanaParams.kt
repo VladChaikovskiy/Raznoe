@@ -402,6 +402,23 @@ object KatanaParams {
     ) + EFFECT_READ_RANGES
 
 
+    /**
+     * Gen 3: the WHOLE temporary patch (20 00 00 00 … 20 00 7F 7F), asked for
+     * in 16-byte pieces. Used only by "Снять тон с комбика".
+     *
+     * The normal read above covers just the blocks the UI shows (16 bytes of
+     * each effect slot, no EQ, no pedal FX, no send/return…), so a capture
+     * built on it missed most of the patch and could not sound identical.
+     * Here we do not need to know where each section starts or how long it is:
+     * the amp answers for the bytes that exist and stays silent for gaps, and
+     * whatever it answers is exactly what we store and later write back.
+     */
+    const val CAPTURE_CHUNK = 16
+    val GEN3_CAPTURE_SCAN: List<ReadRange> =
+        (0 until 128).flatMap { page ->
+            (0 until 128 step CAPTURE_CHUNK).map { off -> ReadRange(a(0x20, 0x00, page, off), CAPTURE_CHUNK) }
+        }
+
     val READ_RANGES = listOf(
         // The doc names this as THE block to snapshot and restore for a
         // "virtual preset": address 00 00 04 00, count 00 00 00 2A. It covers

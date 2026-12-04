@@ -1126,10 +1126,9 @@ private fun LibraryScreen(vm: KatanaViewModel) {
         Panel(accent = Nux.Gate) {
             Text("Снять тон с комбика", color = Nux.TextHi, fontWeight = FontWeight.SemiBold)
             Text(
-                "Настрой звук как надо — в Librarian или ручками на самом комбике — и нажми " +
-                    "«Снять». Приложение прочитает байты комбика как есть и потом вернёт их " +
-                    "точно такими же. Это работает, даже пока мы не знаем, что означает " +
-                    "каждый адрес, поэтому звук будет ровно тот.",
+                "Запиши тон в комбик из Katana Librarian (Write to amp) или настрой ручками, " +
+                    "закрой Librarian и нажми «Снять». Приложение прочитает весь патч комбика " +
+                    "(около 30 секунд, ручки не трогай) и потом вернёт его байт в байт.",
                 color = Nux.TextLo, fontSize = 11.sp,
             )
             OutlinedTextField(
@@ -1150,8 +1149,8 @@ private fun LibraryScreen(vm: KatanaViewModel) {
                 }
             }
             Text(
-                "Или возьми пресеты из файла BOSS Tone Studio (.tsl, экспорт лайвсета для Gen 3): " +
-                    "байты из файла пишутся в комбик как есть — звук как в приложении BOSS.",
+                "Импорт .tsl из BOSS Tone Studio (Gen 3) — пока не проверен на настоящем файле. " +
+                    "Надёжный способ получить точный тон — «Снять тон с комбика».",
                 color = Nux.TextLo, fontSize = 11.sp,
             )
             Pill("Импорт .tsl", selected = false, accent = Nux.Gate) { tslPicker.launch(arrayOf("*/*")) }

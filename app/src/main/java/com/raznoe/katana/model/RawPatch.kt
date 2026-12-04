@@ -52,6 +52,42 @@ data class RawPatch(
          * refers to — and sorting by address puts 04 ahead of 06 and the rest
          * for free.
          */
+        /** Flat (7-bit-per-byte) address of a 4-byte Roland address. */
+        fun flat(a0: Int, a1: Int, a2: Int, a3: Int): Int =
+            ((a0 and 0x7F) shl 21) or ((a1 and 0x7F) shl 14) or ((a2 and 0x7F) shl 7) or (a3 and 0x7F)
+
+        private fun addrKey(flat: Int): String =
+            listOf((flat shr 21) and 0x7F, (flat shr 14) and 0x7F, (flat shr 7) and 0x7F, flat and 0x7F)
+                .joinToString(" ") { "%02X".format(it) }
+
+        /**
+         * Turn a byte image (flat address -> value, exactly as the amp reported
+         * it) into write blocks: contiguous runs only, never crossing a
+         * 128-byte address page, at most [maxBlock] bytes each. Gaps the amp did
+         * not answer for are never written, so we only ever send back bytes the
+         * amp itself gave us.
+         */
+        fun fromImage(image: Map<Int, Int>, maxBlock: Int = 64): Map<String, List<Int>> {
+            val out = LinkedHashMap<String, List<Int>>()
+            var start = -1
+            var run = ArrayList<Int>()
+            var prev = Int.MIN_VALUE
+            fun flush() {
+                if (start >= 0 && run.isNotEmpty()) out[addrKey(start)] = run
+                start = -1
+                run = ArrayList()
+            }
+            for (a in image.keys.sorted()) {
+                val newPage = (a and 0x7F) == 0
+                if (a != prev + 1 || newPage || run.size >= maxBlock) flush()
+                if (start < 0) start = a
+                run.add(image.getValue(a) and 0x7F)
+                prev = a
+            }
+            flush()
+            return out
+        }
+
         fun writeOrder(blocks: Map<String, List<Int>>): List<Pair<String, List<Int>>> =
             blocks.entries
                 .filter { it.value.isNotEmpty() }

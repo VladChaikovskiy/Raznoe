@@ -66,8 +66,11 @@ jobs:
       #   .../releases/download/apk-latest/katana-by-vlad-i-c.apk
       # The release is recreated each build so its tag points at the commit the
       # APK was actually built from.
+      # Only the app's main branch publishes. Any other branch is a test
+      # build: it compiles and runs the tests but leaves the download link on
+      # the last approved APK.
       - name: Publish APK to the apk-latest release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref_name == 'claude/combo-app-session-uwp5f1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

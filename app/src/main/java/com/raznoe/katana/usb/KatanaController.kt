@@ -336,6 +336,16 @@ class KatanaController(private val connection: UsbMidiConnection) {
         enqueue(KatanaSysEx.buildSet(address, data), settleMs = PRESET_SETTLE_MS)
     }
 
+    /**
+     * Ask for every range in [ranges], [settleMs] apart, then call [onAllSent]
+     * (on the sender thread) once the last request has gone out.
+     */
+    fun readRanges(ranges: List<KatanaParams.ReadRange>, settleMs: Long, onAllSent: () -> Unit) {
+        for (r in ranges) enqueue(KatanaSysEx.buildQuery(r.address, r.size), settleMs)
+        if (sender.isShutdown) return
+        runCatching { sender.submit { onAllSent() } }
+    }
+
     fun readBlock(address: IntArray, size: Int) {
         enqueue(KatanaSysEx.buildQuery(address, size), settleMs = 30)
     }

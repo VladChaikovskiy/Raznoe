@@ -58,4 +58,84 @@ class RawPatchTest {
         assertEquals(7 + 5 + 3, patch.byteCount)
         assertTrue(patch.blocks.isNotEmpty())
     }
+
+    // ---- full-patch capture: the byte image becomes write blocks ----------
+
+    private fun img(vararg runs: Pair<IntArray, List<Int>>): Map<Int, Int> {
+        val m = HashMap<Int, Int>()
+        for ((a, bytes) in runs) {
+            val base = RawPatch.flat(a[0], a[1], a[2], a[3])
+            bytes.forEachIndexed { i, b -> m[base + i] = b }
+        }
+        return m
+    }
+
+    @Test fun fromImage_keepsEveryByteAndNothingElse() {
+        val amp = (0 until 40).map { it * 3 % 128 }
+        val ns = listOf(1, 40, 30)
+        val m = img(intArrayOf(0x20, 0, 0x06, 0) to amp, intArrayOf(0x20, 0, 0x58, 0) to ns)
+        val blocks = RawPatch.fromImage(m)
+        assertEquals(listOf("20 00 06 00", "20 00 58 00"), blocks.keys.toList())
+        assertEquals(amp, blocks["20 00 06 00"])
+        assertEquals(ns, blocks["20 00 58 00"])
+    }
+
+    @Test fun fromImage_gapStartsNewBlock_neverFillsIt() {
+        val m = img(intArrayOf(0x20, 0, 0x0A, 0) to listOf(1, 2, 3), intArrayOf(0x20, 0, 0x0A, 5) to listOf(9))
+        val blocks = RawPatch.fromImage(m)
+        assertEquals(mapOf("20 00 0A 00" to listOf(1, 2, 3), "20 00 0A 05" to listOf(9)), blocks)
+    }
+
+    @Test fun fromImage_splitsAtPageAndSize_withoutLosingBytes() {
+        // 300 contiguous bytes from 20 00 10 00 run across three pages.
+        val bytes = (0 until 300).map { it % 128 }
+        val blocks = RawPatch.fromImage(img(intArrayOf(0x20, 0, 0x10, 0) to bytes), maxBlock = 64)
+        assertEquals(bytes, blocks.values.flatten())
+        assertTrue(blocks.values.all { it.size <= 64 })
+        for (k in blocks.keys) {
+            val p = k.split(" ").map { it.toInt(16) }
+            val n = blocks.getValue(k).size
+            assertTrue("block $k crosses a page", p[3] + n <= 128)
+        }
+        assertTrue("20 00 11 00" in blocks.keys)
+        assertTrue("20 00 12 00" in blocks.keys)
+    }
+
+    @Test fun captureThenRestore_writesBackExactlyWhatWasRead() {
+        // Simulated amp: a sparse patch image across many sections.
+        val amp = HashMap<Int, Int>()
+        val rnd = java.util.Random(7)
+        for (page in listOf(0x00, 0x04, 0x06, 0x08, 0x0A, 0x10, 0x11, 0x1C, 0x28, 0x34, 0x58)) {
+            val len = 5 + rnd.nextInt(120)
+            for (i in 0 until len) amp[RawPatch.flat(0x20, 0, page, i)] = rnd.nextInt(128)
+        }
+        // Capture: replay the 16-byte scan; the amp answers only for bytes it has.
+        val seen = HashMap<Int, Int>()
+        for (r in com.raznoe.katana.protocol.KatanaParams.GEN3_CAPTURE_SCAN) {
+            val base = RawPatch.flat(r.address[0], r.address[1], r.address[2], r.address[3])
+            for (i in 0 until r.size) amp[base + i]?.let { seen[base + i] = it }
+        }
+        val patch = RawPatch("t", RawPatch.fromImage(seen))
+        // Restore onto a scrambled amp; every byte must come back.
+        val restored = HashMap<Int, Int>()
+        for ((key, data) in RawPatch.writeOrder(RawPatch.liveAreaOnly(patch.blocks))) {
+            val a = key.split(" ").map { it.toInt(16) }
+            val base = RawPatch.flat(a[0], a[1], a[2], a[3])
+            data.forEachIndexed { i, b -> restored[base + i] = b }
+        }
+        assertEquals(amp, restored)
+    }
+
+    @Test fun captureScan_coversTheWholeTemporaryPatch() {
+        val scan = com.raznoe.katana.protocol.KatanaParams.GEN3_CAPTURE_SCAN
+        assertEquals(1024, scan.size)
+        val covered = HashSet<Int>()
+        for (r in scan) {
+            assertEquals(0x20, r.address[0]); assertEquals(0x00, r.address[1])
+            assertTrue(r.address[3] + r.size <= 128)
+            val base = RawPatch.flat(r.address[0], r.address[1], r.address[2], r.address[3])
+            for (i in 0 until r.size) covered += base + i
+        }
+        assertEquals(128 * 128, covered.size)
+    }
 }

@@ -9,6 +9,7 @@ import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -645,7 +646,15 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         val addr = incoming.address
         val data = incoming.data
         if (data.isEmpty()) return
-        blocks[addrHex(addr)] = data.map { it and 0x7F }
+        if (capturing && addr[0] == 0x20 && addr[1] == 0x00) {
+            // During a capture the replies go into the byte image, not the
+            // diagnostics map (a thousand state updates would just churn the UI).
+            val base = RawPatch.flat(addr[0], addr[1], addr[2], addr[3])
+            data.forEachIndexed { i, b -> captureImage[base + i] = b and 0x7F }
+            captureLastRxAt = SystemClock.uptimeMillis()
+        } else {
+            blocks[addrHex(addr)] = data.map { it and 0x7F }
+        }
         for (p in KatanaParams.ALL) {
             // Match against both the MkII and Gen 3 address of the parameter.
             for (pa in listOfNotNull(p.address, p.addrGen3)) {
@@ -768,8 +777,13 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     var captureStatus by mutableStateOf("")
         private set
 
-    private val captureRunnable = Runnable { finishCapture() }
+    private val captureRunnable = Runnable { checkCapture() }
     private var captureName = ""
+    /** Bytes the amp reported during a capture: flat address -> value. */
+    private val captureImage = HashMap<Int, Int>()
+    private var captureAllSent = false
+    private var captureStartedAt = 0L
+    private var captureLastRxAt = 0L
 
     fun refreshRawPatches() {
         rawPatches.clear()
@@ -788,18 +802,43 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             captureStatus = "Нет связи с комбиком"
             return
         }
+        if (capturing) return
+        if (KatanaSysEx.generation != KatanaSysEx.Gen.GEN3) {
+            captureStatus = "Снятие тона сделано под Katana Gen 3, а комбик определился как другая модель"
+            return
+        }
         captureName = name.trim().ifBlank { "Тон с комбика" }
         capturing = true
-        captureStatus = "Читаю комбик…"
-        blocks.clear()
-        ctl.readAll()
+        captureStatus = "Читаю весь патч комбика… около 30 секунд, не трогай ручки"
+        captureImage.clear()
+        captureAllSent = false
+        captureStartedAt = SystemClock.uptimeMillis()
+        captureLastRxAt = captureStartedAt
+        ctl.readRanges(KatanaParams.GEN3_CAPTURE_SCAN, CAPTURE_SETTLE_MS) {
+            onMain { captureAllSent = true }
+        }
         mainHandler.removeCallbacks(captureRunnable)
-        mainHandler.postDelayed(captureRunnable, CAPTURE_WAIT_MS)
+        mainHandler.postDelayed(captureRunnable, CAPTURE_POLL_MS)
+    }
+
+    /** Finish once every request is out and the amp has gone quiet. */
+    private fun checkCapture() {
+        if (!capturing) return
+        val now = SystemClock.uptimeMillis()
+        val quiet = now - captureLastRxAt >= CAPTURE_QUIET_MS
+        if ((captureAllSent && quiet) || now - captureStartedAt > CAPTURE_TIMEOUT_MS) {
+            finishCapture()
+        } else {
+            val sec = (now - captureStartedAt) / 1000
+            captureStatus = "Читаю весь патч комбика… $sec с, получено ${captureImage.size} байт"
+            mainHandler.postDelayed(captureRunnable, CAPTURE_POLL_MS)
+        }
     }
 
     private fun finishCapture() {
         capturing = false
-        val live = RawPatch.liveAreaOnly(blocks.mapValues { it.value.toList() })
+        mainHandler.removeCallbacks(captureRunnable)
+        val live = RawPatch.fromImage(captureImage)
         if (live.isEmpty()) {
             captureStatus = "Комбик не ответил — проверь связь на вкладке «Патч» " +
                 "и профиль в «Диагностике»"
@@ -811,12 +850,12 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         val patch = RawPatch(
             name = name,
             blocks = live,
-            note = "Снято с комбика · ${live.size} блоков, ${live.values.sumOf { it.size }} байт",
+            note = "Снято с комбика целиком · ${live.size} блоков, ${live.values.sumOf { it.size }} байт",
         )
         rawStore.save(patch)
         refreshRawPatches()
         captureStatus = "Сохранено: «$name» (${patch.byteCount} байт)"
-        logAction("", "Снят тон с комбика: «$name», ${live.size} блоков")
+        logAction("", "Снят тон с комбика: «$name», ${live.size} блоков, ${patch.byteCount} байт")
     }
 
     /** Write a captured tone back, byte for byte. */
@@ -826,8 +865,13 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             captureStatus = "Нет связи с комбиком"
             return
         }
+        if (capturing) {
+            captureStatus = "Подожди, идёт снятие тона"
+            return
+        }
         var sent = 0
-        for ((addrHex, bytes) in RawPatch.writeOrder(patch.blocks)) {
+        // Only ever the temporary-patch area, whatever a stored file says.
+        for ((addrHex, bytes) in RawPatch.writeOrder(RawPatch.liveAreaOnly(patch.blocks))) {
             val addr = runCatching {
                 KatanaSysEx.fromHex(addrHex).map { it.toInt() and 0xFF }.toIntArray()
             }.getOrNull() ?: continue
@@ -838,6 +882,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         activePreset = patch.name
         captureStatus = "Отправлен тон «${patch.name}»: $sent байт"
         logAction("", "Записан снятый тон «${patch.name}»: $sent байт")
+        ctl.readAll() // show the tone the amp now holds
     }
 
     fun deleteRawPatch(name: String) {
@@ -882,7 +927,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             refreshRawPatches()
             added++
         }
-        captureStatus = "Импортировано из «${res.liveset}»: $added — грузятся 1:1 кнопкой «Вернуть»." +
+        captureStatus = "Импортировано из «${res.liveset}»: $added. Формат .tsl Gen 3 ещё не сверен " +
+            "с настоящим файлом — сравни звук с BOSS Tone Studio, прежде чем играть на нём." +
             if (res.skippedSections.isEmpty()) "" else
                 " Пропущены разделы с неизвестным адресом: ${res.skippedSections.joinToString()}."
         logAction("", "Импорт .tsl «${res.liveset}»: $added пресетов, пропущено разделов: " +
@@ -1065,7 +1111,11 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val RECONNECT_STEP_MS = 1_500L
         private const val MAX_RECONNECT_ATTEMPTS = 5
 
-        /** How long to let the amp's replies land before taking a capture. */
-        private const val CAPTURE_WAIT_MS = 2_500L
+        // Full-patch capture: 1024 requests of 16 bytes, 25 ms apart (≈26 s),
+        // then done once the amp has been silent for CAPTURE_QUIET_MS.
+        private const val CAPTURE_SETTLE_MS = 25L
+        private const val CAPTURE_POLL_MS = 400L
+        private const val CAPTURE_QUIET_MS = 1_500L
+        private const val CAPTURE_TIMEOUT_MS = 90_000L
     }
 }
