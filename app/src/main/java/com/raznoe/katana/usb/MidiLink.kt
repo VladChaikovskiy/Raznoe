@@ -14,5 +14,13 @@ interface MidiLink {
 
     fun sendPackets(packets: ByteArray): Boolean
 
+    /**
+     * The least time to wait after sending a message of [midiBytes] bytes
+     * before the next one. A cable takes anything at once (0); Bluetooth
+     * moves ~20 bytes per radio slot, and outrunning it drops messages and
+     * can make the adapter give up the connection.
+     */
+    fun minGapMs(midiBytes: Int): Long = 0L
+
     fun close()
 }

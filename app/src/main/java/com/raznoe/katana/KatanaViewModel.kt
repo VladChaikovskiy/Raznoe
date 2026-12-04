@@ -479,6 +479,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
                 bleRetries = 0
                 val name = runCatching { device.name }.getOrNull() ?: "BT-DUAL"
                 onLinkUp(link, ctl, "Bluetooth", name)
+                startHeartbeat()
                 appendLog("— подключено по Bluetooth: $name —")
             }, mainHandler)
         }
@@ -488,12 +489,42 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun scheduleBleRetry() {
-        if (lastBle == null || bleRetries >= MAX_RECONNECT_ATTEMPTS) return
+        // Bluetooth comes back on its own far more often than a cable does,
+        // so keep trying for as long as the user has not pressed Отключить.
+        if (lastBle == null) return
         bleRetries++
-        val delay = RECONNECT_STEP_MS * bleRetries
+        val delay = (BLE_RETRY_STEP_MS * bleRetries).coerceAtMost(BLE_RETRY_MAX_MS)
         status = "Bluetooth: переподключение через ${delay / 1000} с (попытка $bleRetries)…"
         mainHandler.removeCallbacks(bleRetryRunnable)
         mainHandler.postDelayed(bleRetryRunnable, delay)
+    }
+
+    // --- Bluetooth heartbeat -------------------------------------------------
+    // A Bluetooth link can die silently: Android still calls it connected,
+    // writes still "succeed", and nothing comes back. Every few seconds of
+    // quiet we ask the amp for one byte; if it stays silent too long the link
+    // is dropped and rebuilt instead of leaving a dead connection on stage.
+    @Volatile private var lastRxAt = 0L
+    private val heartbeatRunnable = Runnable { heartbeat() }
+
+    private fun startHeartbeat() {
+        lastRxAt = SystemClock.uptimeMillis()
+        mainHandler.removeCallbacks(heartbeatRunnable)
+        mainHandler.postDelayed(heartbeatRunnable, HEARTBEAT_MS)
+    }
+
+    private fun heartbeat() {
+        val ctl = controller
+        val link = connection
+        if (ctl == null || link == null || linkKind != "Bluetooth") return
+        val quiet = SystemClock.uptimeMillis() - lastRxAt
+        if (quiet >= HEARTBEAT_DEAD_MS && !capturing) {
+            appendLog("— Bluetooth молчит ${quiet / 1000} с: переподключаюсь —")
+            link.onDisconnect?.invoke()
+            return
+        }
+        if (quiet >= HEARTBEAT_MS) ctl.readBlock(KatanaParams.HEARTBEAT_ADDR, 1)
+        mainHandler.postDelayed(heartbeatRunnable, HEARTBEAT_MS)
     }
 
     private fun scheduleReconnect() {
@@ -537,6 +568,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(reconnectRunnable)
         lastBle = null
         mainHandler.removeCallbacks(bleRetryRunnable)
+        mainHandler.removeCallbacks(heartbeatRunnable)
         val was = connected
         teardown()
         if (was) appendLog("— отключено —")
@@ -582,7 +614,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Push USB-thread packet counters to Compose state a few times/sec. */
     private fun bumpCount(rx: Boolean) {
-        if (rx) rxAtomic.incrementAndGet() else txAtomic.incrementAndGet()
+        if (rx) { rxAtomic.incrementAndGet(); lastRxAt = SystemClock.uptimeMillis() }
+        else txAtomic.incrementAndGet()
         if (!countsPostScheduled) {
             countsPostScheduled = true
             mainHandler.postDelayed({
@@ -949,7 +982,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         captureAllSent = false
         captureStartedAt = SystemClock.uptimeMillis()
         captureLastRxAt = captureStartedAt
-        ctl.readRanges(KatanaParams.GEN3_CAPTURE_SCAN, CAPTURE_SETTLE_MS) {
+        ctl.readRanges(KatanaParams.GEN3_CAPTURE_SCAN,
+            if (linkKind == "Bluetooth") CAPTURE_SETTLE_BLE_MS else CAPTURE_SETTLE_MS) {
             onMain { captureAllSent = true }
         }
         mainHandler.removeCallbacks(captureRunnable)
@@ -1304,6 +1338,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(captureRunnable)
         mainHandler.removeCallbacks(bleStopRunnable)
         mainHandler.removeCallbacks(bleRetryRunnable)
+        mainHandler.removeCallbacks(heartbeatRunnable)
         runCatching { bleScanner?.stop() }
         autoReconnect = false
         teardown()
@@ -1318,12 +1353,17 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val RECONNECT_STEP_MS = 1_500L
         private const val MAX_RECONNECT_ATTEMPTS = 5
         private const val BLE_SCAN_MS = 10_000L
+        private const val BLE_RETRY_STEP_MS = 1_000L
+        private const val BLE_RETRY_MAX_MS = 5_000L
+        private const val HEARTBEAT_MS = 3_000L
+        private const val HEARTBEAT_DEAD_MS = 10_000L
 
         // Full-patch capture: 1024 requests of 16 bytes, 25 ms apart (≈26 s),
         // then done once the amp has been silent for CAPTURE_QUIET_MS.
         private const val CAPTURE_SETTLE_MS = 25L
+        private const val CAPTURE_SETTLE_BLE_MS = 45L
         private const val CAPTURE_POLL_MS = 400L
         private const val CAPTURE_QUIET_MS = 1_500L
-        private const val CAPTURE_TIMEOUT_MS = 90_000L
+        private const val CAPTURE_TIMEOUT_MS = 120_000L
     }
 }

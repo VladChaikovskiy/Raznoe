@@ -275,7 +275,7 @@ class KatanaController(private val connection: MidiLink) {
                     if (sender.isShutdown || presetEpoch.get() != epoch) break
                     sendNow(f)
                     sent++
-                    sleep(PRESET_SETTLE_MS)
+                    sleep(pace(PRESET_SETTLE_MS, f.size))
                 }
                 for ((cc, value) in ccs) {
                     if (sender.isShutdown || presetEpoch.get() != epoch) break
@@ -284,7 +284,7 @@ class KatanaController(private val connection: MidiLink) {
                         "TX",
                         byteArrayOf(0xB0.toByte(), cc.toByte(), value.toByte()),
                     )
-                    sleep(PRESET_SETTLE_MS)
+                    sleep(pace(PRESET_SETTLE_MS, 3))
                 }
                 onDone?.invoke(sent, frames.size)
             }
@@ -408,7 +408,7 @@ class KatanaController(private val connection: MidiLink) {
                 pending.remove(k)!!
             }
             sendNow(frame)
-            sleep(PARAM_SETTLE_MS)
+            sleep(pace(PARAM_SETTLE_MS, frame.size))
         }
         synchronized(pending) { drainScheduled = false }
     }
@@ -419,7 +419,7 @@ class KatanaController(private val connection: MidiLink) {
         runCatching {
             sender.submit {
                 sendNow(sysex)
-                sleep(settleMs)
+                sleep(pace(settleMs, sysex.size))
             }
         }
     }
@@ -430,7 +430,7 @@ class KatanaController(private val connection: MidiLink) {
             sender.submit {
                 log()
                 connection.sendPackets(packets)
-                sleep(settleMs)
+                sleep(pace(settleMs, packets.size * 3 / 4))
             }
         }
     }
@@ -441,6 +441,10 @@ class KatanaController(private val connection: MidiLink) {
     }
 
     private fun sleep(ms: Long) = runCatching { if (ms > 0) Thread.sleep(ms) }
+
+    /** The wait after a message: our own settle time, or longer if the link needs it. */
+    private fun pace(settleMs: Long, midiBytes: Int): Long =
+        maxOf(settleMs, runCatching { connection.minGapMs(midiBytes) }.getOrDefault(0L))
 
     private companion object {
         // Pace between coalesced parameter writes. Gentle enough that a full

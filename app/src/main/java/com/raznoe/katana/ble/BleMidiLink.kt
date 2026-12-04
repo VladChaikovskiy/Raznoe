@@ -68,6 +68,12 @@ class BleMidiLink private constructor(
         }
     }
 
+    // BLE-MIDI packs ~20 bytes per connection event (7.5–15 ms). Leave room
+    // for the amp's reply on the same link: about 0.8 ms per byte plus a
+    // fixed 15 ms, so a 2-byte channel change still goes out almost at once
+    // while a 78-byte tone block waits ~80 ms.
+    override fun minGapMs(midiBytes: Int): Long = 15L + (midiBytes * 0.8).toLong()
+
     override fun close() {
         if (closed) return
         closed = true

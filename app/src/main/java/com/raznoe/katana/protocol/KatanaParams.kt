@@ -456,6 +456,12 @@ object KatanaParams {
         ReadRange(a(0x60, 0x00, 0x06, 0x63), 0x03),   // noise suppressor
     )
 
+    /**
+     * One byte the amp always answers for (first byte of the amp block), asked
+     * for as a Bluetooth keep-alive. Reading it changes nothing.
+     */
+    val HEARTBEAT_ADDR = a(0x20, 0x00, 0x06, 0x00)
+
     /** COLOR block that holds the 5 FX-BOX selector bytes. */
     val GEN3_SELECTOR_ADDR = a(0x20, 0x00, 0x04, 0x00)
 
