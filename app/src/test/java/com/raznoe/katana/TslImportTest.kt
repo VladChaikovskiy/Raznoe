@@ -86,7 +86,11 @@ class TslImportTest {
         assertEquals(listOf("JNs ACDC", "JNs ACDC (2)"), r.appPatches.map { it.name })
         val v = r.appPatches[0].values
         assertEquals(2, v["amp_type"])   // MkII 11 -> Crunch, as in ★ ACDC
-        assertEquals(65, v["gain"]); assertEquals(21, v["volume"]); assertEquals(85, v["middle"])
+        assertEquals(65, v["gain"]); assertEquals(85, v["middle"])
+        // Level goes through the same ★ pipeline (a too-quiet 21 is raised), so
+        // it must match what the built-in ★ ACDC ends up with.
+        val star = com.raznoe.katana.model.FactoryPresets.ALL.first { it.name == "★ ACDC" }
+        assertEquals(star.values["volume"], v["volume"])
         assertEquals(1, v["boost_sw"]); assertEquals(5, v["boost_drive"])
         assertEquals(4, r.appPatches[1].values["amp_type"]) // 23 -> Brown
     }
