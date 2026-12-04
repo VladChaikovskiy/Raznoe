@@ -232,7 +232,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     fun setKeyLock(on: Boolean) { lockHardwareKeys = on }
 
     init {
-        step("параметры") { KatanaParams.ALL.forEach { paramValues[it.id] = it.default } }
+        step("параметры") { KatanaParams.ALL.forEach { paramValues[it.id] = KatanaParams.neutral(it) } }
         step("поиск комбика") { refreshDevices() }
         step("сохранённые патчи") { refreshPatches() }
         step("снятые тоны") { refreshRawPatches() }
@@ -769,9 +769,16 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             blocks[addrHex(addr)] = data.map { it and 0x7F }
         }
+        val ctl = controller
         for (p in KatanaParams.ALL) {
-            // Match against both the MkII and Gen 3 address of the parameter.
-            for (pa in listOfNotNull(p.address, p.addrGen3)) {
+            // Match against the MkII and Gen 3 address of the parameter — and,
+            // for a Gen 3 effect that can sit in one of three slots, the slot it
+            // is in right now. Without that last one, effect values (Direct
+            // Mix, Level…) were never read back from the amp at all, so saving
+            // the current tone stored 0 for them and the saved preset was mute.
+            val slotAddr = if (p.gen3Slots != null && ctl != null && ctl.selectorsKnown &&
+                KatanaSysEx.generation == KatanaSysEx.Gen.GEN3) ctl.resolveAddress(p) else null
+            for (pa in listOfNotNull(p.address, p.addrGen3, slotAddr)) {
                 if (pa[0] != addr[0] || pa[1] != addr[1] || pa[2] != addr[2]) continue
                 val offset = pa[3] - addr[3]
                 if (offset < 0 || offset >= data.size) continue
@@ -811,8 +818,22 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         presetStatus = "Встроенные пресеты возвращены"
     }
 
+    /**
+     * "Сохранить текущий тон". On a Gen 3 that is connected this is the full
+     * byte-for-byte capture, the only save that is guaranteed to sound the
+     * same; otherwise a snapshot of the known parameters.
+     */
+    fun saveCurrentTone(name: String) {
+        if (controller != null && KatanaSysEx.generation == KatanaSysEx.Gen.GEN3) {
+            captureFromAmp(name)
+        } else {
+            capturePatch(name)
+            captureStatus = "Сохранено в «Мои пресеты»: «${name.trim()}»"
+        }
+    }
+
     fun capturePatch(name: String) {
-        val snapshot = KatanaParams.ALL.associate { it.id to (paramValues[it.id] ?: it.default) }
+        val snapshot = KatanaParams.ALL.associate { it.id to (paramValues[it.id] ?: KatanaParams.neutral(it)) }
         patchStore.save(Patch(name = name, values = snapshot))
         refreshPatches()
     }

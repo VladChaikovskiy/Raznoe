@@ -1215,11 +1215,17 @@ private fun LibraryScreen(vm: KatanaViewModel) {
 
         Panel {
             Text("Сохранить текущий тон", color = Nux.TextHi, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Сохраняет весь звук, что сейчас в комбике, байт в байт (около 30 секунд). " +
+                    "Готовый тон появится выше, в списке «Снять тон», и включается кнопкой «Вернуть».",
+                color = Nux.TextLo, fontSize = 11.sp,
+            )
             OutlinedTextField(value = name, onValueChange = { name = it },
                 label = { Text("название") }, modifier = Modifier.fillMaxWidth())
-            Pill("Сохранить", selected = true, accent = Nux.Orange) {
-                if (name.isNotBlank()) { vm.capturePatch(name); name = "" }
+            Pill(if (vm.capturing) "Сохраняю…" else "Сохранить", selected = true, accent = Nux.Orange) {
+                if (name.isNotBlank() && !vm.capturing) { vm.saveCurrentTone(name); name = "" }
             }
+            if (vm.captureStatus.isNotEmpty()) Text(vm.captureStatus, color = Nux.Gate, fontSize = 11.sp)
         }
         Panel {
             Text("Мои пресеты", color = Nux.TextHi, fontWeight = FontWeight.SemiBold)
