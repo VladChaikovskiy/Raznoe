@@ -1447,6 +1447,19 @@ private fun PresetEditRow(
             if (vm.activePreset != item.name) {
                 Text("Включи этот пресет, чтобы слышать громкость сразу.", color = Nux.TextLo, fontSize = 11.sp)
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (vm.learnedVolume == null) "Ползунок не меняет громкость? "
+                    else "Громкость выучена. Переучить? ",
+                    color = Nux.TextLo, fontSize = 11.sp, modifier = Modifier.weight(1f),
+                )
+                if (vm.learningVolume) {
+                    Pill("Готово", selected = true, accent = Nux.Gate) { vm.finishLearnVolume() }
+                } else {
+                    Pill("Научить", selected = false, accent = Nux.Gate) { vm.startLearnVolume() }
+                }
+            }
+            if (vm.learnStatus.isNotEmpty()) Text(vm.learnStatus, color = Nux.Gate, fontSize = 11.sp)
         }
     }
 }

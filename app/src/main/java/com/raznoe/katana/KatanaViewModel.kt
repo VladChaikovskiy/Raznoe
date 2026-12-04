@@ -793,6 +793,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         val addr = incoming.address
         val data = incoming.data
         if (data.isEmpty()) return
+        if (learningVolume) noteLearn(addr, data.map { it and 0x7F })
         if (capturing && addr[0] == 0x20 && addr[1] == 0x00) {
             // During a capture the replies go into the byte image, not the
             // diagnostics map (a thousand state updates would just churn the UI).
@@ -895,7 +896,10 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         presetLoading = patch.name
         presetStatus = "Загружаю «${patch.name}»…"
         appendLog("— применяю пресет '${patch.name}' (${entries.size} параметров) —")
+        val vol = patch.values["volume"]
         ctl.applyPreset(entries) { sent, total ->
+            // A learned volume address may differ from the map's; send there too.
+            if (vol != null && learnedVolume != null) onMain { sendVolume(vol.coerceIn(0, 100)) }
             onMain {
                 presetLoading = null
                 presetStatus = if (sent == total) {
@@ -1059,7 +1063,67 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     // number cannot level them; what levels them is setting each one's volume
     // by ear against the others. This changes only that one byte — the rest
     // of an exact tone stays exactly as it was.
-    private val volumeAddr: IntArray? get() = KatanaParams.VOLUME.addrGen3
+    // Where Gen 3 keeps the amp Volume is not confirmed (the address map has
+    // been wrong before), so the app can LEARN it: turn the amp's VOLUME knob
+    // and the byte that moves with it is the one. Until then, the map's guess.
+    private val prefs = app.getSharedPreferences("katana", Context.MODE_PRIVATE)
+    var learnedVolume by mutableStateOf(
+        runCatching { prefs.getString(KEY_VOLUME_ADDR, null) }.getOrNull()
+    )
+        private set
+    var learningVolume by mutableStateOf(false)
+        private set
+    var learnStatus by mutableStateOf("")
+        private set
+    private val learnSeen = HashMap<Int, MutableSet<Int>>()
+    private val learnRunnable = Runnable { finishLearnVolume() }
+
+    private val volumeAddr: IntArray?
+        get() = learnedVolume?.let { hex ->
+            hex.split(" ").mapNotNull { it.toIntOrNull(16) }.takeIf { it.size == 4 }?.toIntArray()
+        } ?: KatanaParams.VOLUME.addrGen3
+
+    fun startLearnVolume() {
+        if (controller == null) { learnStatus = "Сначала подключись к комбику"; return }
+        learnSeen.clear()
+        learningVolume = true
+        learnStatus = "Крути ручку VOLUME на комбике туда-сюда (10 секунд)…"
+        mainHandler.removeCallbacks(learnRunnable)
+        mainHandler.postDelayed(learnRunnable, LEARN_MS)
+    }
+
+    private fun noteLearn(addr: IntArray, data: List<Int>) {
+        if (addr[0] != 0x20 || addr[1] != 0x00) return
+        val base = RawPatch.flat(addr[0], addr[1], addr[2], addr[3])
+        data.forEachIndexed { i, b -> learnSeen.getOrPut(base + i) { HashSet() }.add(b and 0x7F) }
+    }
+
+    fun finishLearnVolume() {
+        mainHandler.removeCallbacks(learnRunnable)
+        if (!learningVolume) return
+        learningVolume = false
+        // The knob is the byte that took the most different values; a few
+        // stray echoes of other params change one or two values at most.
+        val best = learnSeen.maxByOrNull { it.value.size }
+        if (best == null || best.value.size < 3) {
+            learnStatus = "Комбик не прислал движения ручки. Покрути VOLUME сильнее и попробуй ещё раз."
+            return
+        }
+        val f = best.key
+        val hex = listOf((f shr 21) and 0x7F, (f shr 14) and 0x7F, (f shr 7) and 0x7F, f and 0x7F)
+            .joinToString(" ") { "%02X".format(it) }
+        learnedVolume = hex
+        runCatching { prefs.edit().putString(KEY_VOLUME_ADDR, hex).apply() }
+        learnStatus = "Готово: громкость найдена ($hex). Ползунки теперь двигают её."
+        logAction("", "Выучен адрес громкости: $hex")
+    }
+
+    /** Send a volume straight to the (learned or mapped) address. */
+    private fun sendVolume(v: Int) {
+        val addr = volumeAddr ?: return
+        paramValues[KatanaParams.VOLUME.id] = v
+        controller?.writeBlock(addr, intArrayOf(v and 0x7F))
+    }
 
     /** Volume (0–100) stored in an exact tone, or null if it does not carry one. */
     fun rawVolume(p: RawPatch): Int? = volumeAddr?.let { RawPatch.byteAt(p.blocks, it) }
@@ -1071,12 +1135,12 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         rawStore.save(p.copy(blocks = RawPatch.withByte(p.blocks, addr, value)))
         refreshRawPatches()
         // Hear it at once if this is the tone that is playing.
-        if (activePreset == name) setParam(KatanaParams.VOLUME, value)
+        if (activePreset == name) sendVolume(value)
     }
 
     /** Play a volume on the amp without saving it (slider being dragged). */
     fun previewVolume(name: String, v: Int) {
-        if (activePreset == name) setParam(KatanaParams.VOLUME, v.coerceIn(0, 100))
+        if (activePreset == name) sendVolume(v.coerceIn(0, 100))
     }
 
     fun patchVolume(p: Patch): Int = p.values["volume"] ?: KatanaParams.neutral(KatanaParams.VOLUME)
@@ -1086,7 +1150,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         val value = v.coerceIn(0, 100)
         patchStore.save(p.copy(values = p.values + ("volume" to value)))
         refreshPatches()
-        if (activePreset == name) setParam(KatanaParams.VOLUME, value)
+        if (activePreset == name) sendVolume(value)
     }
 
     /** Rename a saved exact tone. Returns false (and says why) if it cannot. */
@@ -1336,6 +1400,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(reconnectRunnable)
         mainHandler.removeCallbacks(noResponseRunnable)
         mainHandler.removeCallbacks(captureRunnable)
+        mainHandler.removeCallbacks(learnRunnable)
         mainHandler.removeCallbacks(bleStopRunnable)
         mainHandler.removeCallbacks(bleRetryRunnable)
         mainHandler.removeCallbacks(heartbeatRunnable)
@@ -1353,6 +1418,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val RECONNECT_STEP_MS = 1_500L
         private const val MAX_RECONNECT_ATTEMPTS = 5
         private const val BLE_SCAN_MS = 10_000L
+        private const val LEARN_MS = 10_000L
+        private const val KEY_VOLUME_ADDR = "gen3_volume_addr"
         private const val BLE_RETRY_STEP_MS = 1_000L
         private const val BLE_RETRY_MAX_MS = 5_000L
         private const val HEARTBEAT_MS = 3_000L
