@@ -1324,8 +1324,10 @@ private fun HomeScreen(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Uni
         )
     }
 
-    val items = vm.rawPatches.map { MyPreset(it.name, it.note, it, null) } +
-        vm.patches.map { MyPreset(it.name, "пресет приложения", null, it) }
+    // "=" marks a tone stored byte for byte (identical); "≈" a preset rebuilt
+    // from parameters (★, MkI/MkII files), which can only come close.
+    val items = vm.rawPatches.map { MyPreset(it.name, "= точный · " + it.note, it, null) } +
+        vm.patches.map { MyPreset(it.name, "≈ " + it.note.ifBlank { "пресет приложения" }.removePrefix("≈ "), null, it) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
@@ -1500,6 +1502,18 @@ private fun PresetEditRow(
                 }
             }
             if (vm.learnStatus.isNotEmpty()) Text(vm.learnStatus, color = Nux.Gate, fontSize = 11.sp)
+        }
+        if (item.raw != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Сверить: включи оригинал (в Katana Librarian → Write to amp, потом закрой его) " +
+                        "и нажми — приложение сравнит байты.",
+                    color = Nux.TextLo, fontSize = 11.sp, modifier = Modifier.weight(1f),
+                )
+                Pill(if (vm.verifying) "Сверяю…" else "Сверить", selected = false, accent = Nux.Gate) {
+                    if (!vm.verifying) vm.compareWithAmp(item.raw)
+                }
+            }
         }
     }
 }

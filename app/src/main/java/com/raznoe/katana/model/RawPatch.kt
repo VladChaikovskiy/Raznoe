@@ -40,7 +40,7 @@ data class RawPatch(
                 val parts = key.trim().split(Regex("\\s+"))
                 parts.size == 4 &&
                     runCatching {
-                        parts[0].toInt(16) == 0x20 && parts[1].toInt(16) == 0x00
+                        parts[0].toInt(16) == 0x20 && parts[1].toInt(16) in 0x00..0x01
                     }.getOrDefault(false)
             }
 

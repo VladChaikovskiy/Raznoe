@@ -35,6 +35,7 @@ import com.raznoe.katana.model.RawPatchStore
 import com.raznoe.katana.model.Track
 import com.raznoe.katana.model.TrackStore
 import com.raznoe.katana.model.TslImporter
+import com.raznoe.katana.model.ToneSync
 import com.raznoe.katana.model.Tracks
 import com.raznoe.katana.protocol.KatanaParam
 import com.raznoe.katana.protocol.KatanaParams
@@ -386,6 +387,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
                     connected = false
                     linkKind = ""
                     if (capturing) finishCapture()
+                    if (verifying) { verifying = false; mainHandler.removeCallbacks(verifyRunnable) }
                     status = "Комбик отключён (проверь кабель / Bluetooth)"
                     appendLog("— соединение потеряно —")
                     Thread { runCatching { dead?.shutdown() }; runCatching { link.close() } }
@@ -794,12 +796,17 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         val data = incoming.data
         if (data.isEmpty()) return
         if (learningVolume) noteLearn(addr, data.map { it and 0x7F })
-        if (capturing && addr[0] == 0x20 && addr[1] == 0x00) {
+        val liveArea = addr[0] == 0x20 && addr[1] in 0x00..0x01
+        if (capturing && liveArea) {
             // During a capture the replies go into the byte image, not the
             // diagnostics map (a thousand state updates would just churn the UI).
             val base = RawPatch.flat(addr[0], addr[1], addr[2], addr[3])
             data.forEachIndexed { i, b -> captureImage[base + i] = b and 0x7F }
             captureLastRxAt = SystemClock.uptimeMillis()
+        } else if (verifying && liveArea) {
+            val base = RawPatch.flat(addr[0], addr[1], addr[2], addr[3])
+            data.forEachIndexed { i, b -> verifyImage[base + i] = b and 0x7F }
+            verifyLastRxAt = SystemClock.uptimeMillis()
         } else {
             blocks[addrHex(addr)] = data.map { it and 0x7F }
         }
@@ -877,7 +884,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
      * same; otherwise a snapshot of the known parameters.
      */
     fun saveCurrentTone(name: String) {
-        if (controller != null && KatanaSysEx.generation == KatanaSysEx.Gen.GEN3) {
+        if (controller != null) {
             captureFromAmp(name)
         } else {
             capturePatch(name)
@@ -972,6 +979,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     private var captureName = ""
     /** Bytes the amp reported during a capture: flat address -> value. */
     private val captureImage = HashMap<Int, Int>()
+    /** 1 = main scan, 2 = retry/complete pass. */
+    private var capturePhase = 0
     private var captureAllSent = false
     private var captureStartedAt = 0L
     private var captureLastRxAt = 0L
@@ -994,8 +1003,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (capturing) return
-        if (KatanaSysEx.generation != KatanaSysEx.Gen.GEN3) {
-            captureStatus = "Снятие тона сделано под Katana Gen 3, а комбик определился как другая модель"
+        if (verifying) {
+            captureStatus = "Подожди, идёт проверка тона"
             return
         }
         captureName = name.trim().ifBlank { "Тон с комбика" }
@@ -1005,8 +1014,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         captureAllSent = false
         captureStartedAt = SystemClock.uptimeMillis()
         captureLastRxAt = captureStartedAt
-        ctl.readRanges(KatanaParams.GEN3_CAPTURE_SCAN,
-            if (linkKind == "Bluetooth") CAPTURE_SETTLE_BLE_MS else CAPTURE_SETTLE_MS) {
+        capturePhase = 1
+        ctl.readRanges(KatanaParams.GEN3_CAPTURE_SCAN + ToneSync.GEN3_PROBE_HIGH, captureSettle()) {
             onMain { captureAllSent = true }
         }
         mainHandler.removeCallbacks(captureRunnable)
@@ -1018,7 +1027,20 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         if (!capturing) return
         val now = SystemClock.uptimeMillis()
         val quiet = now - captureLastRxAt >= CAPTURE_QUIET_MS
-        if ((captureAllSent && quiet) || now - captureStartedAt > CAPTURE_TIMEOUT_MS) {
+        if (captureAllSent && quiet && capturePhase == 1) {
+            // Second pass: re-ask every piece whose reply did not come back
+            // (Bluetooth drops some under load) and read in full any extra
+            // pages the probe found. Only then is the capture complete.
+            val retry = ToneSync.retryRanges(captureImage)
+            val ctl = controller
+            if (retry.isEmpty() || ctl == null) { finishCapture(); return }
+            capturePhase = 2
+            captureAllSent = false
+            captureLastRxAt = now
+            appendLog("— снятие тона: дочитываю ${retry.size} кусков —")
+            ctl.readRanges(retry, captureSettle()) { onMain { captureAllSent = true } }
+            mainHandler.postDelayed(captureRunnable, CAPTURE_POLL_MS)
+        } else if ((captureAllSent && quiet) || now - captureStartedAt > CAPTURE_TIMEOUT_MS) {
             finishCapture()
         } else {
             val sec = (now - captureStartedAt) / 1000
@@ -1027,11 +1049,21 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun captureSettle() =
+        if (linkKind == "Bluetooth") CAPTURE_SETTLE_BLE_MS else CAPTURE_SETTLE_MS
+
     private fun finishCapture() {
         capturing = false
+        capturePhase = 0
         mainHandler.removeCallbacks(captureRunnable)
         val live = RawPatch.fromImage(captureImage)
         if (live.isEmpty()) {
+            if (controller != null && KatanaSysEx.generation != KatanaSysEx.Gen.GEN3) {
+                // Not a Gen 3 (no 20 00 area): fall back to the parameter snapshot.
+                capturePatch(captureName)
+                captureStatus = "Сохранено «$captureName» (по параметрам — это не Katana Gen 3)"
+                return
+            }
             captureStatus = "Комбик не ответил — проверь связь на вкладке «Патч» " +
                 "и профиль в «Диагностике»"
             return
@@ -1050,7 +1082,25 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         logAction("", "Снят тон с комбика: «$name», ${live.size} блоков, ${patch.byteCount} байт")
     }
 
-    /** Write a captured tone back, byte for byte. */
+    // --- Recall with proof ----------------------------------------------------
+    // Writing a tone is not the same as the amp holding it: over Bluetooth a
+    // write can be dropped, and then part of the previous tone stays and the
+    // recall "sounds different". So every recall is read back and compared
+    // byte for byte; whatever differs is written again (up to 3 rounds), and
+    // the result is shown: "совпадает 100%" or exactly how many bytes do not.
+    var verifying by mutableStateOf(false)
+        private set
+    private var verifyName = ""
+    private var verifyWrite = true
+    private var verifyRound = 0
+    private var verifyExpected: Map<Int, Int> = emptyMap()
+    private val verifyImage = HashMap<Int, Int>()
+    private var verifyAllSent = false
+    private var verifyLastRxAt = 0L
+    private var verifyStartedAt = 0L
+    private val verifyRunnable = Runnable { checkVerify() }
+
+    /** Write a captured tone back, byte for byte, then prove it landed. */
     fun applyRawPatch(patch: RawPatch) {
         val ctl = controller
         if (ctl == null) {
@@ -1061,20 +1111,98 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             captureStatus = "Подожди, идёт снятие тона"
             return
         }
-        var sent = 0
-        // Only ever the temporary-patch area, whatever a stored file says.
-        for ((addrHex, bytes) in RawPatch.writeOrder(RawPatch.liveAreaOnly(patch.blocks))) {
+        val expected = ToneSync.expected(patch.blocks)
+        writeBytes(ctl, RawPatch.liveAreaOnly(patch.blocks))
+        activePreset = patch.name
+        logAction("", "Записан снятый тон «${patch.name}»: ${expected.size} байт")
+        startVerify(patch.name, expected, write = true)
+    }
+
+    /**
+     * Compare a saved tone with what the amp holds right now, writing nothing.
+     * Load the original in Katana Librarian first: "совпадает 100%" then means
+     * the saved tone is exactly that sound.
+     */
+    fun compareWithAmp(patch: RawPatch) {
+        if (controller == null) { captureStatus = "Нет связи с комбиком"; return }
+        if (capturing) { captureStatus = "Подожди, идёт снятие тона"; return }
+        startVerify(patch.name, ToneSync.expected(patch.blocks), write = false)
+    }
+
+    private fun writeBytes(ctl: KatanaController, blocks: Map<String, List<Int>>) {
+        for ((addrHex, bytes) in RawPatch.writeOrder(blocks)) {
             val addr = runCatching {
                 KatanaSysEx.fromHex(addrHex).map { it.toInt() and 0xFF }.toIntArray()
             }.getOrNull() ?: continue
             if (addr.size != 4) continue
             ctl.writeBlock(addr, bytes.map { it and 0x7F }.toIntArray())
-            sent += bytes.size
         }
-        activePreset = patch.name
-        captureStatus = "Отправлен тон «${patch.name}»: $sent байт"
-        logAction("", "Записан снятый тон «${patch.name}»: $sent байт")
-        ctl.readAll() // show the tone the amp now holds
+    }
+
+    private fun startVerify(name: String, expected: Map<Int, Int>, write: Boolean) {
+        val ctl = controller ?: return
+        if (expected.isEmpty()) { captureStatus = "«$name»: в тоне нет байт для проверки"; return }
+        verifyName = name
+        verifyWrite = write
+        verifyExpected = expected
+        verifyRound = 1
+        verifying = true
+        captureStatus = if (write) "«$name»: записываю и проверяю…" else "«$name»: сверяю с комбиком…"
+        readBackFor(ctl, expected)
+    }
+
+    private fun readBackFor(ctl: KatanaController, bytes: Map<Int, Int>) {
+        verifyImage.clear()
+        verifyAllSent = false
+        verifyStartedAt = SystemClock.uptimeMillis()
+        verifyLastRxAt = verifyStartedAt
+        // Queued after the writes on the same sender, so it reads what landed.
+        ctl.readRanges(ToneSync.readBack(bytes), captureSettle()) { onMain { verifyAllSent = true } }
+        mainHandler.removeCallbacks(verifyRunnable)
+        mainHandler.postDelayed(verifyRunnable, CAPTURE_POLL_MS)
+    }
+
+    private fun checkVerify() {
+        if (!verifying) return
+        val now = SystemClock.uptimeMillis()
+        val done = verifyAllSent && now - verifyLastRxAt >= VERIFY_QUIET_MS
+        if (!done && now - verifyStartedAt < VERIFY_TIMEOUT_MS) {
+            mainHandler.postDelayed(verifyRunnable, CAPTURE_POLL_MS)
+            return
+        }
+        val ctl = controller
+        val bad = ToneSync.mismatches(verifyExpected, verifyImage)
+        if (bad.isNotEmpty() && verifyWrite && ctl != null && verifyRound < VERIFY_ROUNDS) {
+            verifyRound++
+            appendLog("— «$verifyName»: не совпало ${bad.size} байт, дописываю (круг $verifyRound) —")
+            val repair = ToneSync.repairBlocks(verifyExpected, bad)
+            writeBytes(ctl, repair)
+            captureStatus = "«$verifyName»: дописываю ${bad.size} байт…"
+            readBackFor(ctl, verifyExpected.filterKeys { it in bad })
+            return
+        }
+        finishVerify(bad)
+    }
+
+    private fun finishVerify(bad: Set<Int>) {
+        verifying = false
+        mainHandler.removeCallbacks(verifyRunnable)
+        val total = verifyExpected.size
+        val ok = total - bad.size
+        captureStatus = if (bad.isEmpty()) {
+            if (verifyWrite) "«$verifyName» загружен и проверен: совпадает 100% ($total байт)"
+            else "«$verifyName» = звук в комбике: совпадает 100% ($total байт)"
+        } else {
+            val pct = ok * 100 / total
+            val where = bad.sorted().take(6).joinToString(", ") { a ->
+                "%02X %02X %02X %02X".format((a shr 21) and 0x7F, (a shr 14) and 0x7F, (a shr 7) and 0x7F, a and 0x7F)
+            }
+            appendLog("— «$verifyName»: расхождения ${bad.size} байт: $where … —")
+            if (verifyWrite) "«$verifyName»: совпало $pct% — ${bad.size} байт комбик не принял. Нажми ещё раз."
+            else "«$verifyName» отличается от звука в комбике: ${bad.size} из $total байт ($pct% совпадает)"
+        }
+        logAction("", captureStatus)
+        controller?.readAll() // show the tone the amp now holds
     }
 
     // --- Per-preset volume --------------------------------------------------
@@ -1435,6 +1563,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(reconnectRunnable)
         mainHandler.removeCallbacks(noResponseRunnable)
         mainHandler.removeCallbacks(captureRunnable)
+        mainHandler.removeCallbacks(verifyRunnable)
         mainHandler.removeCallbacks(learnRunnable)
         mainHandler.removeCallbacks(bleStopRunnable)
         mainHandler.removeCallbacks(bleRetryRunnable)
@@ -1466,6 +1595,9 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val CAPTURE_SETTLE_BLE_MS = 45L
         private const val CAPTURE_POLL_MS = 400L
         private const val CAPTURE_QUIET_MS = 1_500L
+        private const val VERIFY_QUIET_MS = 900L
+        private const val VERIFY_TIMEOUT_MS = 30_000L
+        private const val VERIFY_ROUNDS = 3
         private const val CAPTURE_TIMEOUT_MS = 120_000L
     }
 }
