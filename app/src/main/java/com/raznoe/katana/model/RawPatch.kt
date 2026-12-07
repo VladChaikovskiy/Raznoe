@@ -23,6 +23,11 @@ data class RawPatch(
     val blocks: Map<String, List<Int>>,
     /** Free-text note, e.g. where the tone came from. */
     val note: String = "",
+    /**
+     * True once one recall has been read back and matched. From then on a
+     * recall only sends what differs from the amp, with no read-back.
+     */
+    val verified: Boolean = false,
 ) {
     val byteCount: Int get() = blocks.values.sumOf { it.size }
 

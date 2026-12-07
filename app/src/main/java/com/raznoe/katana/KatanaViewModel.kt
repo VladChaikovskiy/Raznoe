@@ -400,6 +400,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onLinkUp(link: MidiLink, ctl: KatanaController, kind: String, label: String) {
+        forgetAmpState()
         connection = link
         controller = ctl
         connected = true
@@ -647,6 +648,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     fun selectChannel(index: Int) {
         val (name, dataByte) = KatanaParams.CHANNELS.getOrElse(index) { return }
         currentChannel = index
+        forgetAmpState() // the amp now plays that channel's own patch
+        activePreset = ""
         controller?.selectChannel(dataByte)
         logAction("channel", "Канал → $name  ${if (controller == null) "(нет связи)" else "→ 00 01 00 00"}")
     }
@@ -797,6 +800,10 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         if (data.isEmpty()) return
         if (learningVolume) noteLearn(addr, data.map { it and 0x7F })
         val liveArea = addr[0] == 0x20 && addr[1] in 0x00..0x01
+        if (liveArea) {
+            val base = RawPatch.flat(addr[0], addr[1], addr[2], addr[3])
+            data.forEachIndexed { i, b -> knownAmp[base + i] = b and 0x7F }
+        }
         if (capturing && liveArea) {
             // During a capture the replies go into the byte image, not the
             // diagnostics map (a thousand state updates would just churn the UI).
@@ -923,6 +930,7 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         presetStatus = "Загружаю «${patch.name}»…"
         appendLog("— применяю пресет '${patch.name}' (${entries.size} параметров) —")
         val vol = patch.values["volume"]
+        forgetAmpState() // a parameter preset changes bytes we do not track one by one
         ctl.applyPreset(entries) { sent, total ->
             // A learned volume address may differ from the map's; send there too.
             if (vol != null && learnedVolume != null) onMain { sendVolume(vol.coerceIn(0, 100)) }
@@ -1090,6 +1098,18 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     // the result is shown: "совпадает 100%" or exactly how many bytes do not.
     var verifying by mutableStateOf(false)
         private set
+
+    /**
+     * What the amp's temporary patch holds, as far as we know: every byte the
+     * amp reported (captures, reads, knob echoes) and every byte we wrote.
+     * A recall sends only the bytes that differ from this, so switching between
+     * two saved tones moves tens of bytes instead of thousands. Anything we
+     * cannot vouch for (a channel change, a reconnect) clears it, and the next
+     * recall is then a full one.
+     */
+    private val knownAmp = HashMap<Int, Int>()
+
+    private fun forgetAmpState() = knownAmp.clear()
     private var verifyName = ""
     private var verifyWrite = true
     private var verifyRound = 0
@@ -1100,7 +1120,15 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
     private var verifyStartedAt = 0L
     private val verifyRunnable = Runnable { checkVerify() }
 
-    /** Write a captured tone back, byte for byte, then prove it landed. */
+    /**
+     * Recall a saved tone.
+     *
+     * The first recall of a tone writes all of it and reads it back once to
+     * prove it landed; a few service bytes the amp will not take are found
+     * there and dropped from the tone for good. Every recall after that sends
+     * only what differs from the amp, without any read-back, so it is fast and
+     * never "дозаписывает".
+     */
     fun applyRawPatch(patch: RawPatch) {
         val ctl = controller
         if (ctl == null) {
@@ -1111,11 +1139,37 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             captureStatus = "Подожди, идёт снятие тона"
             return
         }
+        if (verifying) {
+            mainHandler.removeCallbacks(verifyRunnable)
+            verifying = false
+        }
         val expected = ToneSync.expected(patch.blocks)
-        writeBytes(ctl, RawPatch.liveAreaOnly(patch.blocks))
         activePreset = patch.name
-        logAction("", "Записан снятый тон «${patch.name}»: ${expected.size} байт")
-        startVerify(patch.name, expected, write = true)
+        if (!patch.verified) {
+            writeBytes(ctl, RawPatch.liveAreaOnly(patch.blocks))
+            logAction("", "Первое включение «${patch.name}»: ${expected.size} байт, проверяю")
+            startVerify(patch.name, expected, write = true)
+            return
+        }
+        val diff = expected.filter { (a, v) -> knownAmp[a] != v }
+        if (diff.isEmpty()) {
+            captureStatus = "«${patch.name}» уже включён"
+            return
+        }
+        val t0 = SystemClock.uptimeMillis()
+        writeBytes(ctl, RawPatch.fromImage(diff))
+        val full = diff.size == expected.size
+        // An empty read queued after the writes: runs once they are all sent.
+        ctl.readRanges(emptyList(), 0) {
+            onMain {
+                if (activePreset == patch.name) {
+                    val sec = (SystemClock.uptimeMillis() - t0) / 1000.0
+                    captureStatus = "«${patch.name}» · %.1f с".format(sec) +
+                        if (full) " (полностью)" else ""
+                }
+            }
+        }
+        logAction("", "Включён «${patch.name}»: отправлено ${diff.size} из ${expected.size} байт")
     }
 
     /**
@@ -1136,6 +1190,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrNull() ?: continue
             if (addr.size != 4) continue
             ctl.writeBlock(addr, bytes.map { it and 0x7F }.toIntArray())
+            val base = RawPatch.flat(addr[0], addr[1], addr[2], addr[3])
+            bytes.forEachIndexed { i, b -> knownAmp[base + i] = b and 0x7F }
         }
     }
 
@@ -1189,6 +1245,23 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(verifyRunnable)
         val total = verifyExpected.size
         val ok = total - bad.size
+        // Read-back is the amp's own word for what it now holds.
+        knownAmp.putAll(verifyImage)
+        if (verifyWrite) {
+            val p = rawPatches.firstOrNull { it.name == verifyName }
+            if (p != null && bad.size <= MAX_SERVICE_BYTES) {
+                // Bytes that kept their own value through three rewrites are
+                // service bytes the amp manages itself, not part of the sound.
+                val kept = ToneSync.expected(p.blocks).filterKeys { it !in bad }
+                rawStore.save(p.copy(blocks = RawPatch.fromImage(kept), verified = true))
+                refreshRawPatches()
+                captureStatus = "«$verifyName» проверен: совпадает" +
+                    (if (bad.isEmpty()) " 100% ($total байт)" else " (${bad.size} служебных байт убрано)") +
+                    ". Дальше переключается быстро."
+                logAction("", captureStatus)
+                return
+            }
+        }
         captureStatus = if (bad.isEmpty()) {
             if (verifyWrite) "«$verifyName» загружен и проверен: совпадает 100% ($total байт)"
             else "«$verifyName» = звук в комбике: совпадает 100% ($total байт)"
@@ -1224,6 +1297,19 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private val learnSeen = HashMap<Int, MutableSet<Int>>()
     private val learnRunnable = Runnable { finishLearnVolume() }
+
+    // --- Home page size ------------------------------------------------------
+    /** Scale of the home page (text, buttons, rows together); remembered. */
+    var uiScale by mutableStateOf(
+        runCatching { prefs.getFloat(KEY_UI_SCALE, 1f) }.getOrDefault(1f)
+            .coerceIn(UI_SCALE_MIN, UI_SCALE_MAX),
+    )
+        private set
+
+    fun changeUiScale(v: Float) {
+        uiScale = v.coerceIn(UI_SCALE_MIN, UI_SCALE_MAX)
+        runCatching { prefs.edit().putFloat(KEY_UI_SCALE, uiScale).apply() }
+    }
 
     private val volumeAddr: IntArray?
         get() = learnedVolume?.let { hex ->
@@ -1584,6 +1670,9 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val BLE_SCAN_MS = 10_000L
         private const val LEARN_MS = 10_000L
         private const val KEY_VOLUME_ADDR = "gen3_volume_addr"
+        private const val KEY_UI_SCALE = "home_ui_scale"
+        const val UI_SCALE_MIN = 0.7f
+        const val UI_SCALE_MAX = 1.4f
         private const val BLE_RETRY_STEP_MS = 1_000L
         private const val BLE_RETRY_MAX_MS = 5_000L
         private const val HEARTBEAT_MS = 3_000L
@@ -1598,6 +1687,8 @@ class KatanaViewModel(app: Application) : AndroidViewModel(app) {
         private const val VERIFY_QUIET_MS = 900L
         private const val VERIFY_TIMEOUT_MS = 30_000L
         private const val VERIFY_ROUNDS = 3
+        /** More stubborn bytes than this means a bad link, not service bytes. */
+        private const val MAX_SERVICE_BYTES = 32
         private const val CAPTURE_TIMEOUT_MS = 120_000L
     }
 }

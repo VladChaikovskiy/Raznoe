@@ -51,6 +51,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
 import coil.compose.AsyncImage
 import com.raznoe.katana.DIAG_BLOCKS
 import com.raznoe.katana.DeviceInfo
@@ -88,9 +94,8 @@ fun KatanaApp(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Unit) {
             when (screen) {
                 0 -> HomeScreen(vm, onConnectRequest)
                 1 -> TogglesScreen(vm)
-                2 -> PresetsScreen(vm)
-                3 -> JamScreen(vm)
-                else -> MoreScreen(vm, onConnectRequest)
+                2 -> JamScreen(vm)
+                else -> PatchTab(vm, onConnectRequest)
             }
         }
         BottomNav(screen) { screen = it }
@@ -99,20 +104,17 @@ fun KatanaApp(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Unit) {
 
 @Composable
 private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
-    val items = listOf("Главная", "Тумблеры", "Пресеты", "Джем", "Ещё")
-    Row(
-        Modifier.fillMaxWidth().background(Nux.Panel)
-            .horizontalScroll(rememberScrollState())
-            .padding(vertical = 10.dp, horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    val items = listOf("Главная", "Тумблеры", "Джем", "Патч")
+    Row(Modifier.fillMaxWidth().background(Nux.Panel)) {
         items.forEachIndexed { i, label ->
             val c = if (i == selected) Nux.Orange else Nux.TextLo
-            Text(
-                label, color = c, fontSize = 12.sp,
-                fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.clickable { onSelect(i) }.padding(horizontal = 4.dp),
-            )
+            Box(
+                Modifier.weight(1f).clickable { onSelect(i) }.padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = c, fontSize = 13.sp,
+                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal)
+            }
         }
     }
 }
@@ -138,14 +140,9 @@ private fun PatchScreen(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Un
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        DeviceTitle()
-        CrashBanner(vm)
-        StartupErrorBanner(vm)
-        ConnectionStrip(vm, onConnectRequest)
-
         // Channels
         Panel {
-            Text("Каналы", color = Nux.TextLo, fontSize = 13.sp)
+            Text("Каналы комбика", color = Nux.TextLo, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 KatanaParams.CHANNELS.forEachIndexed { i, (_, _) ->
                     RoundButton(if (i == 0) "P" else "$i", vm.currentChannel == i) {
@@ -1309,8 +1306,8 @@ private fun HomeScreen(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Uni
             title = { Text("Сохранить текущий звук") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Весь звук из комбика, байт в байт. Около 30 секунд — ручки не трогай.",
-                        fontSize = 12.sp)
+                    Text("Весь звук из комбика, байт в байт. Около 30 секунд (по Bluetooth — минута), " +
+                        "ручки не трогай.", fontSize = 12.sp)
                     OutlinedTextField(value = saveName, onValueChange = { saveName = it },
                         label = { Text("название") }, singleLine = true)
                 }
@@ -1324,102 +1321,119 @@ private fun HomeScreen(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Uni
         )
     }
 
-    // "=" marks a tone stored byte for byte (identical); "≈" a preset rebuilt
-    // from parameters (★, MkI/MkII files), which can only come close.
-    val items = vm.rawPatches.map { MyPreset(it.name, "= точный · " + it.note, it, null) } +
+    // "=" a tone stored byte for byte (identical); "≈" rebuilt from parameters.
+    val items = vm.rawPatches.map { MyPreset(it.name, "= точный", it, null) } +
         vm.patches.map { MyPreset(it.name, "≈ " + it.note.ifBlank { "пресет приложения" }.removePrefix("≈ "), null, it) }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Katana by Vlad_i_c", color = Nux.TextHi, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text("BOSS Katana", color = Nux.TextLo, fontSize = 12.sp)
-            }
-        }
-        CrashBanner(vm)
-        StartupErrorBanner(vm)
-        HomeConnection(vm, onConnectRequest)
-
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Мои пресеты", color = Nux.TextHi, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            Text("  · ${items.size}", color = Nux.TextLo, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Pill(if (vm.capturing) "Сохраняю…" else "+ Сохранить", selected = true, accent = Nux.Orange) {
-                if (!vm.capturing) askSave = true
-            }
-            Box(Modifier.padding(start = 8.dp)) {
-                Pill(".tsl", selected = false, accent = Nux.Orange) { tslPicker.launch(arrayOf("*/*")) }
-            }
-        }
-
-        val status = vm.captureStatus.ifEmpty { vm.presetStatus }
-        if (status.isNotEmpty()) Text(status, color = Nux.Gate, fontSize = 12.sp)
-
-        if (items.isEmpty()) {
-            Text(
-                "Пока пусто. «+ Сохранить» — запомнить звук, что сейчас в комбике; " +
-                    "«.tsl» — взять пресеты из файла BOSS Tone Studio.",
-                color = Nux.TextLo, fontSize = 12.sp,
-            )
-        }
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Nux.Panel)
-                .border(1.dp, Nux.Stroke, RoundedCornerShape(14.dp)),
+    Column(Modifier.fillMaxSize()) {
+        // Title + size slider. The slider itself keeps one size so it is
+        // always easy to grab; everything below it scales.
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEachIndexed { i, it ->
-                val key = (if (it.raw != null) "raw:" else "p:") + it.name
-                val active = vm.activePreset == it.name
-                if (editing == key) {
-                    PresetEditRow(
-                        vm, it, editText,
-                        onText = { t -> editText = t },
-                        onDone = {
-                            val ok = if (it.raw != null) vm.renameRawPatch(it.name, editText)
-                            else vm.renamePatch(it.name, editText)
-                            if (ok) editing = null
-                        },
+            Text("Katana by Vlad_i_c", color = Nux.TextHi, fontWeight = FontWeight.Bold,
+                fontSize = 18.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            Text("A", color = Nux.TextLo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Slider(
+                value = vm.uiScale, valueRange = KatanaViewModel.UI_SCALE_MIN..KatanaViewModel.UI_SCALE_MAX,
+                onValueChange = { vm.changeUiScale(it) }, modifier = Modifier.width(110.dp),
+            )
+            Text("A", color = Nux.TextLo, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        Scaled(vm.uiScale) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CrashBanner(vm)
+                StartupErrorBanner(vm)
+                HomeConnection(vm, onConnectRequest)
+
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Мои пресеты", color = Nux.TextHi, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("  · ${items.size}", color = Nux.TextLo, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Pill(if (vm.capturing) "Сохраняю…" else "+ Сохранить", selected = true, accent = Nux.Orange) {
+                        if (!vm.capturing) askSave = true
+                    }
+                    Box(Modifier.padding(start = 8.dp)) {
+                        Pill(".tsl", selected = false, accent = Nux.Orange) { tslPicker.launch(arrayOf("*/*")) }
+                    }
+                }
+
+                if (items.isEmpty()) {
+                    Text(
+                        "Пока пусто. «+ Сохранить» — запомнить звук, что сейчас в комбике; " +
+                            "«.tsl» — взять пресеты из файла.",
+                        color = Nux.TextLo, fontSize = 12.sp,
                     )
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(if (active) Nux.Gate.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable {
-                                if (it.raw != null) vm.applyRawPatch(it.raw) else it.patch?.let { p -> vm.applyPatch(p) }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                }
+                items.forEach { it ->
+                    val key = (if (it.raw != null) "raw:" else "p:") + it.name
+                    val active = vm.activePreset == it.name
+                    val shape = RoundedCornerShape(14.dp)
+                    Box(
+                        Modifier.fillMaxWidth().clip(shape)
+                            .background(if (active) Nux.Gate.copy(alpha = 0.10f) else Nux.Panel)
+                            .border(2.dp, if (active) Nux.Gate else Nux.Stroke, shape),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text((if (active) "▶ " else "") + it.name,
-                                color = if (active) Nux.Gate else Nux.TextHi,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(it.note, color = Nux.TextLo, fontSize = 11.sp, maxLines = 1)
-                        }
-                        SmallIcon("✎", Nux.TextLo) { editing = key; editText = it.name }
-                        SmallIcon("✕", Nux.Amp) {
-                            confirm = Confirm("Удалить «${it.name}»?") {
-                                if (it.raw != null) vm.deleteRawPatch(it.name) else vm.deletePatch(it.name)
+                        if (editing == key) {
+                            PresetEditRow(
+                                vm, it, editText,
+                                onText = { t -> editText = t },
+                                onDone = {
+                                    val ok = if (it.raw != null) vm.renameRawPatch(it.name, editText)
+                                    else vm.renamePatch(it.name, editText)
+                                    if (ok) editing = null
+                                },
+                            )
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        if (it.raw != null) vm.applyRawPatch(it.raw) else it.patch?.let { p -> vm.applyPatch(p) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text((if (active) "▶ " else "") + it.name,
+                                        color = if (active) Nux.Gate else Nux.TextHi,
+                                        fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1)
+                                    Text(it.note, color = Nux.TextLo, fontSize = 11.sp, maxLines = 1)
+                                }
+                                SmallIcon("✎", Nux.TextLo) { editing = key; editText = it.name }
+                                SmallIcon("✕", Nux.Amp) {
+                                    confirm = Confirm("Удалить «${it.name}»?") {
+                                        if (it.raw != null) vm.deleteRawPatch(it.name) else vm.deletePatch(it.name)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                if (i < items.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(Nux.PanelHi))
+
+                val status = vm.captureStatus.ifEmpty { vm.presetStatus }
+                if (status.isNotEmpty()) Text(status, color = Nux.Gate, fontSize = 12.sp)
+
+                AddFromApp(vm)
+                Box(Modifier.height(12.dp))
             }
         }
-        Text(
-            "Громкость: нажми ✎ у пресета и выставь ползунок. Включи пресеты по очереди и " +
-                "подгони их на слух к одному уровню — каждый запомнит свою громкость.",
-            color = Nux.TextLo, fontSize = 11.sp,
-        )
-
-        AddFromApp(vm)
     }
 }
 
-/** Bottom of the home page: put presets from the "Пресеты" tab into "Мои пресеты". */
+/** Everything inside grows or shrinks together: text, icons, spacing, buttons. */
+@Composable
+private fun Scaled(scale: Float, content: @Composable () -> Unit) {
+    val d = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(d.density * scale, d.fontScale),
+        content = content,
+    )
+}
+
 @Composable
 private fun AddFromApp(vm: KatanaViewModel) {
     var open by remember { mutableStateOf(false) }
@@ -1532,80 +1546,50 @@ private fun SmallIcon(text: String, color: Color, onClick: () -> Unit) {
     ) { Text(text, color = color, fontSize = 15.sp) }
 }
 
-/** Connection card: what carries the presets, what carries the music. */
+/** One compact row: is there a link (green/red), and the two ways to make one. */
 @Composable
 private fun HomeConnection(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Unit) {
     val blePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { result -> if (result.values.all { it }) vm.startBleScan() }
-    // Audio outputs come and go (cable, Bluetooth); re-check every 2 s.
-    var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(2000); tick++ } }
-    val routes = remember(tick) { vm.jam.routes() }
-    val ok = vm.connected && vm.gotData
-    val border = when { ok -> Nux.Gate; vm.connected -> Nux.Orange; else -> Nux.Amp }
-
+    val ok = vm.connected
+    val color = if (ok) Nux.Gate else Nux.Amp
+    val shape = RoundedCornerShape(12.dp)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Nux.Panel)
-            .border(1.5.dp, border, RoundedCornerShape(14.dp)).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().clip(shape).background(Nux.Panel).border(1.5.dp, color, shape)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val ctlText = if (vm.connected) vm.linkKind.ifEmpty { "USB" } else "нет связи"
-            val ctlSub = when {
-                !vm.connected -> "подключи ниже"
-                vm.gotData -> "данные идут"
-                else -> "ждём ответа комбика"
-            }
-            LinkTile("Пресеты", ctlText, ctlSub, if (ok) Nux.Gate else if (vm.connected) Nux.Orange else Nux.Amp,
-                Modifier.weight(1f))
-            val (musText, musSub, musColor) = when {
-                vm.linkKind == "USB" -> Triple("Bluetooth", "шнур занят управлением",
-                    if (routes.any { it.bluetooth }) Nux.Gate else Nux.Orange)
-                routes.any { it.usb } -> Triple("USB-шнур", "звуковая карта комбика", Nux.Gate)
-                routes.any { it.bluetooth } -> Triple("Bluetooth", "по воздуху", Nux.Gate)
-                else -> Triple("телефон", "шнур не подключён", Nux.Orange)
-            }
-            LinkTile("Музыка", musText, musSub, musColor, Modifier.weight(1f))
-        }
-
-        if (vm.connected) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KatanaParams.CHANNELS.take(3).forEachIndexed { i, (label, _) ->
-                    val on = vm.currentChannel == i
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(22.dp))
-                            .border(1.5.dp, if (on) Nux.Pink else Nux.Stroke, RoundedCornerShape(22.dp))
-                            .clickable { vm.selectChannel(i) }.padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Text(label, color = if (on) Nux.Pink else Nux.TextHi, fontWeight = FontWeight.SemiBold) }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (ok) "Связь в порядке" else if (vm.noResponse) "Нет ответа — покрути ручку на комбике"
-                    else "Подключаюсь…",
-                    color = Nux.TextLo, fontSize = 12.sp, modifier = Modifier.weight(1f),
-                )
-                Text("Отключить", color = Nux.Orange, fontSize = 13.sp,
-                    modifier = Modifier.clickable { vm.disconnect() }.padding(4.dp))
-            }
-        } else {
-            Text(vm.status, color = Nux.TextLo, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).clip(RoundedCornerShape(5.dp)).background(color))
             Text(
-                "Музыка по шнуру: включи комбик, удерживая [MOD], и подключи пресеты по Bluetooth. " +
-                    "Только шнур (без музыки в комбик): включи с [BOOSTER] и нажми «USB».",
-                color = Nux.TextLo, fontSize = 11.sp,
+                if (ok) "  Есть связь" else "  Нет связи",
+                color = Nux.TextHi, fontSize = 14.sp,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill(if (vm.bleScanning) "Ищу…" else "Bluetooth", selected = true, accent = Nux.Gate) {
-                    if (vm.bleScanning) vm.stopBleScan() else blePermission.launch(blePermissions())
-                }
-                Pill("USB", selected = false, accent = Nux.Orange) {
-                    vm.refreshDevices()
-                    vm.devices.firstOrNull()?.let { d -> onConnectRequest(d.device) }
+            if (ok) Text(" · ${vm.linkKind}", color = Nux.TextLo, fontSize = 12.sp)
+            if (!ok && vm.bleScanning) Text(" · ищу…", color = Nux.TextLo, fontSize = 12.sp)
+            Box(Modifier.weight(1f))
+            // The active link's button is filled; pressing it disconnects.
+            Pill("Bluetooth", selected = ok && vm.linkKind == "Bluetooth", accent = Nux.Gate) {
+                when {
+                    ok && vm.linkKind == "Bluetooth" -> vm.disconnect()
+                    vm.bleScanning -> vm.stopBleScan()
+                    else -> blePermission.launch(blePermissions())
                 }
             }
+            Box(Modifier.padding(start = 6.dp)) {
+                Pill("USB", selected = ok && vm.linkKind == "USB", accent = Nux.Orange) {
+                    if (ok && vm.linkKind == "USB") {
+                        vm.disconnect()
+                    } else {
+                        vm.refreshDevices()
+                        val d = vm.devices.firstOrNull()
+                        if (d != null) onConnectRequest(d.device)
+                    }
+                }
+            }
+        }
+        if (!ok && vm.bleDevices.isNotEmpty()) {
             vm.bleDevices.forEach { f ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(f.name, color = Nux.TextHi, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -1613,42 +1597,42 @@ private fun HomeConnection(vm: KatanaViewModel, onConnectRequest: (UsbDevice) ->
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LinkTile(title: String, value: String, sub: String, dot: Color, modifier: Modifier) {
-    Column(
-        modifier.clip(RoundedCornerShape(10.dp)).background(Nux.PanelHi).padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        Text(title.uppercase(), color = Nux.TextLo, fontSize = 10.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(9.dp).clip(RoundedCornerShape(5.dp)).background(dot))
-            Text("  $value", color = Nux.TextHi, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        if (!ok && vm.status.isNotBlank() && (vm.bleScanning || vm.bleDevices.isEmpty())) {
+            Text(vm.status, color = Nux.TextLo, fontSize = 11.sp, maxLines = 2)
         }
-        Text(sub, color = Nux.TextLo, fontSize = 11.sp, maxLines = 1)
     }
 }
 
-/** "Ещё": the full patch editor, library and diagnostics. */
+/**
+ * "Патч": the editor for the tone in the amp. A long press on the title opens
+ * the diagnostics (exchange log, address tools), kept out of the way but there
+ * when something needs looking into.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MoreScreen(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Unit) {
-    var sub by remember { mutableIntStateOf(0) }
+private fun PatchTab(vm: KatanaViewModel, onConnectRequest: (UsbDevice) -> Unit) {
+    var diag by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth()
+                .combinedClickable(onClick = {}, onLongClick = { diag = !diag })
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("Патч", "Библиотека", "Диагностика").forEachIndexed { i, label ->
-                Pill(label, selected = sub == i, accent = Nux.Orange) { sub = i }
-            }
+            Text(if (diag) "Диагностика" else "Патч", color = Nux.TextHi,
+                fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            if (diag) Pill("← Патч", selected = false, accent = Nux.Orange) { diag = false }
+        }
+        Row(Modifier.padding(start = 14.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp))
+                .background(if (vm.connected) Nux.Gate else Nux.Amp))
+            Text(
+                if (vm.connected) "  Есть связь · ${vm.linkKind}" else "  Нет связи — подключись на главной",
+                color = Nux.TextLo, fontSize = 12.sp,
+            )
         }
         Box(Modifier.weight(1f)) {
-            when (sub) {
-                0 -> PatchScreen(vm, onConnectRequest)
-                1 -> LibraryScreen(vm)
-                else -> DiagnosticsScreen(vm)
-            }
+            if (diag) DiagnosticsScreen(vm) else PatchScreen(vm, onConnectRequest)
         }
     }
 }
